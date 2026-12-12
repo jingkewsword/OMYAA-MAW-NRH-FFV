@@ -22,3 +22,5 @@ source.write_text(json.dumps({"segments": segments}, ensure_ascii=False), encodi
 artifact = run_ai_cleanup(AiCleanupRequest(source, None, None, OutputMode.BOTH, generate_comparison=True),
                           complete=lambda _p, _r: {"timeline": "[c001] ~~这个~~这个方法\n[c002] 这个不能公开 %待确认：否定条件需要回听%\n[c003] 最终完成"})
 print(json.dumps({"comparison": str(artifact.comparison_path), "project": str(artifact.project_path)}, ensure_ascii=False))
+
+# Exercise fixture selection in fork CI only.

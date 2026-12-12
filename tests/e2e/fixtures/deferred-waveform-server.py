@@ -29,3 +29,5 @@ if fixture:
     bundle = Path(fixture).read_text(encoding="utf-8").rstrip()
     edit.build_editor_scripts = lambda: bundle
 runpy.run_path("server-editor/serve.py", run_name="__main__")
+
+# Exercise fixture selection in fork CI only.

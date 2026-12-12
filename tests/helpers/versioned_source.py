@@ -43,3 +43,5 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     create_versioned_source(args.output)
+
+# Exercise fixture selection in fork CI only.

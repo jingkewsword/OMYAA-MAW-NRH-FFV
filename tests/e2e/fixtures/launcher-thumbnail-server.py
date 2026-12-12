@@ -39,3 +39,5 @@ try:
         time.sleep(1)
 finally:
     api._stop_owned_server()
+
+# Exercise fixture selection in fork CI only.

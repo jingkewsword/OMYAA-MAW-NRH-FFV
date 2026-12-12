@@ -58,3 +58,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# Exercise fixture selection in fork CI only.
