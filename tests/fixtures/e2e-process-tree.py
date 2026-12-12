@@ -47,3 +47,5 @@ else:
             pass
 
     http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+
+# Exercise fixture selection in fork CI only.
