@@ -1,0 +1,7 @@
+diff --git a/scripts/local_test_impact.py b/scripts/local_test_impact.py
+index faf2f2583ef370953449f749c21d4354d18c5e06..a1b9c3ae149ea12bf57fe873917ae2305061d579 100644
+--- a/scripts/local_test_impact.py
++++ b/scripts/local_test_impact.py
+@@ -269 +269 @@ def select_packs(paths: list[str], *, release: bool = False, base_ref: str | Non
+-    for path in specs:
++    for path in specs | node:

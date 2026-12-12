@@ -1,0 +1,75 @@
+name: Fork font reuse and Node media verification
+on:
+  push:
+    branches: [code/ci-font-compare-1212]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'jingkewsword/OMYAA-MAW-NRH-FFV'
+    name: ${{ matrix.scope }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [font]
+        os: [ubuntu-latest, windows-2022]
+    env:
+      PYTHONUTF8: '1'
+      BASE_SHA: 9f334e6c0499c3286b1dc5312670d7faa02f128e
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: study
+          persist-credentials: false
+          sparse-checkout: ci-study
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.4'
+          enable-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.28.4
+          run_install: false
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.4'
+          package-manager-cache: false
+      - run: uv sync --frozen --group test --group dev --python 3.11
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: pnpm exec playwright install --with-deps chromium
+        if: runner.os == 'Linux'
+      - run: pnpm exec playwright install chromium
+        if: runner.os == 'Windows'
+      - name: Compare isolated projection tests and complete AI scope file
+        run: uv run --no-sync python ../study/ci-study/measure.py
+      - name: Exercise real Node speaker rendering with CI media tools
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          git apply --unidiff-zero ../study/ci-study/node.diff
+          python -c "from scripts.local_test_impact import select_packs; p=select_packs(['tests/test_ass_speaker_box.mjs']); print(p); assert p['preparation']['real_media'] and not p['e2e_specs']"
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+          ffmpeg -hide_banner -filters | grep ' ass '
+          python scripts/test_workflow.py --layer node --changed tests/test_ass_speaker_box.mjs --report-dir .artifacts/node-verify
+          python -c "from xml.etree import ElementTree as ET; r=ET.parse('.artifacts/node-verify/node-selected.xml'); cases=r.findall('.//testcase'); assert len(cases)==10 and not r.findall('.//skipped') and not r.findall('.//failure'); print('NODE VERIFIED', len(cases))"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: summary-${{ matrix.os }}
+          path: source/evidence/summary.json
+          retention-days: 7
