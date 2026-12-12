@@ -1,0 +1,31 @@
+diff --git a/tests/e2e/ass-stacking-boundaries.spec.mjs b/tests/e2e/ass-stacking-boundaries.spec.mjs
+index 3b5cf47705d7fb716c9e1315f3aba4436a39c60c..241c2f251ad4fb01dae1f8a7fe84ed255c18257d 100644
+--- a/tests/e2e/ass-stacking-boundaries.spec.mjs
++++ b/tests/e2e/ass-stacking-boundaries.spec.mjs
+@@ -281 +281 @@ const oracleSeries = new WeakMap();
+-function libass(ass, timeMs, testInfo, label, times = [timeMs]) {
++function libass(ass, timeMs, testInfo, label, times = [timeMs], role = 'actual') {
+@@ -287 +287,2 @@ function libass(ass, timeMs, testInfo, label, times = [timeMs]) {
+-    const key = JSON.stringify([ass, times]);
++    // Render controls independently even when their ASS matches the export byte for byte.
++    const key = JSON.stringify([role, ass, times]);
+@@ -495,0 +497 @@ test('solo inline italic and immediate targets agree before during and after the
++  const times = [50, 500, 1500];
+@@ -500 +502 @@ test('solo inline italic and immediate targets agree before during and after the
+-    for (const time of [50, 500, 1500]) {
++    for (const time of times) {
+@@ -514,2 +516,2 @@ test('solo inline italic and immediate targets agree before during and after the
+-      const actualPixels = libass(frame.ass, time, testInfo, label);
+-      const expectedPixels = libass(expected, time, testInfo, `${label}-expected`);
++      const actualPixels = libass(frame.ass, time, testInfo, label, times);
++      const expectedPixels = libass(expected, time, testInfo, `${label}-expected`, times, 'expected');
+@@ -902,4 +904,5 @@ test('exported layout slices preserve the original main cue nonlinear and fade c
+-  for (const time of [750, 1750]) {
+-    const grouped = libass(sources.grouped, time, testInfo, `candidate-clock-grouped-${time}`);
+-    const original = libass(sources.standalone, time, testInfo, `candidate-clock-standalone-${time}`);
+-    const broken = libass(restarted, time, testInfo, `candidate-clock-restarted-${time}`);
++  const times = [750, 1750];
++  for (const time of times) {
++    const grouped = libass(sources.grouped, time, testInfo, `candidate-clock-grouped-${time}`, times);
++    const original = libass(sources.standalone, time, testInfo, `candidate-clock-standalone-${time}`, times, 'standalone');
++    const broken = libass(restarted, time, testInfo, `candidate-clock-restarted-${time}`, times, 'restarted');

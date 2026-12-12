@@ -1,0 +1,93 @@
+name: Fork browser comparison
+on:
+  push:
+    branches: [code/ci-paired-browser-1212]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'jingkewsword/OMYAA-MAW-NRH-FFV'
+    name: ${{ matrix.scope }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [ass-main, ass-v2, fixture]
+        os: [ubuntu-latest, windows-2022]
+    env:
+      PYTHONUTF8: '1'
+      BASE_SHA: ${{ matrix.scope == 'ass-main' && 'a1f3e77d5a4d25da50896c65981bdd4f226df622' || '9f334e6c0499c3286b1dc5312670d7faa02f128e' }}
+    defaults:
+      run:
+        working-directory: source
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: study
+          persist-credentials: false
+          sparse-checkout: ci-study
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.4'
+          enable-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.28.4
+          run_install: false
+          package_json_file: source/package.json
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.4'
+          package-manager-cache: false
+      - run: uv sync --frozen --group test --group dev --python 3.11
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: pnpm exec playwright install --with-deps chromium
+        if: runner.os == 'Linux'
+      - run: pnpm exec playwright install chromium
+        if: runner.os == 'Windows'
+      - name: Provision libass for the pixel oracle
+        if: runner.os == 'Linux' && matrix.scope != 'fixture'
+        run: |
+          command -v ffmpeg || echo 'No preinstalled ffmpeg'
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -hide_banner -filters | grep ' ass '
+      - name: Provision verified FFmpeg for Windows
+        if: runner.os == 'Windows' && matrix.scope != 'fixture'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-check.zip'
+          $target = Join-Path $env:RUNNER_TEMP 'ffmpeg-check'
+          $name = 'ffmpeg-8.1.2-essentials_build.zip'
+          $hash = 'db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec'
+          $ok = $false
+          foreach ($site in @('https://github.com/GyanD/codexffmpeg/releases/download/8.1.2', 'https://www.gyan.dev/ffmpeg/builds/packages')) {
+            try {
+              Invoke-WebRequest -Uri "$site/$name" -OutFile $archive -TimeoutSec 120
+              if ((Get-FileHash -LiteralPath $archive).Hash -eq $hash) { $ok = $true; break }
+            } catch { Write-Warning 'Download failed' }
+          }
+          if (-not $ok) { throw 'Could not verify FFmpeg' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $target
+          $exe = Get-ChildItem -LiteralPath $target -Filter ffmpeg.exe -File -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'Missing FFmpeg' }
+          $exe.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Paired test times and complete file checks
+        run: uv run --no-sync python ../study/ci-study/measure.py ${{ matrix.scope }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: results-${{ matrix.scope }}-${{ matrix.os }}
+          path: source/evidence/
+          if-no-files-found: warn
+          retention-days: 7

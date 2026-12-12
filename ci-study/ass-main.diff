@@ -1,0 +1,31 @@
+diff --git a/tests/e2e/ass-stacking-boundaries.spec.mjs b/tests/e2e/ass-stacking-boundaries.spec.mjs
+index 26f6c7b9ed26253d19c7b11addba8ffce02844a5..e61aee26a159cb97c88a05311cd7b704a4b6b7ff 100644
+--- a/tests/e2e/ass-stacking-boundaries.spec.mjs
++++ b/tests/e2e/ass-stacking-boundaries.spec.mjs
+@@ -261 +261 @@ const oracleSeries = new WeakMap();
+-function libass(ass, timeMs, testInfo, label, times = [timeMs]) {
++function libass(ass, timeMs, testInfo, label, times = [timeMs], role = 'actual') {
+@@ -267 +267,2 @@ function libass(ass, timeMs, testInfo, label, times = [timeMs]) {
+-    const key = JSON.stringify([ass, times]);
++    // Render controls independently even when their ASS matches the export byte for byte.
++    const key = JSON.stringify([role, ass, times]);
+@@ -479,0 +481 @@ test('solo inline italic and immediate targets agree before during and after the
++  const times = [50, 500, 1500];
+@@ -484 +486 @@ test('solo inline italic and immediate targets agree before during and after the
+-    for (const time of [50, 500, 1500]) {
++    for (const time of times) {
+@@ -498,2 +500,2 @@ test('solo inline italic and immediate targets agree before during and after the
+-      const actualPixels = libass(frame.ass, time, testInfo, label);
+-      const expectedPixels = libass(expected, time, testInfo, `${label}-expected`);
++      const actualPixels = libass(frame.ass, time, testInfo, label, times);
++      const expectedPixels = libass(expected, time, testInfo, `${label}-expected`, times, 'expected');
+@@ -865,2 +867,3 @@ test('exported layout slices preserve the original main cue nonlinear and fade c
+-  for (const time of [750, 1750]) {
+-    const main = isolatedLayer(sources.grouped, 0);
++  const times = [750, 1750];
++  const main = isolatedLayer(sources.grouped, 0);
++  for (const time of times) {
+@@ -883 +886,2 @@ test('exported layout slices preserve the original main cue nonlinear and fade c
+-    const grouped = libass(main, time, testInfo, `candidate-clock-grouped-${time}`);
++    const grouped = libass(main, time, testInfo, `candidate-clock-grouped-${time}`, times);
++    // The control geometry depends on the active slice at this timestamp.

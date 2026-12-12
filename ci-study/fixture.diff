@@ -1,0 +1,16 @@
+diff --git a/tests/helpers/serve-editor-fixture.py b/tests/helpers/serve-editor-fixture.py
+index 766477f76a26c71a0538507cc7625c7a19deb65a..3c532a41f79fb83074b33a0c0ec60661824d126d 100644
+--- a/tests/helpers/serve-editor-fixture.py
++++ b/tests/helpers/serve-editor-fixture.py
+@@ -3 +3 @@
+-import runpy
++from functools import cache
+@@ -17 +17,7 @@ sys.argv = [str(entry), *args]
+-runpy.run_path(str(entry), run_name="__main__")
++sys.path.insert(0, str(entry.parent))
++import serve  # noqa: E402
++
++# This process serves one fixed Playwright bundle. Keep the real startup
++# preflight, but don't rescan production sources on each fixture page load.
++serve.ensure_bundle = cache(serve.ensure_bundle)
++raise SystemExit(serve.main())
