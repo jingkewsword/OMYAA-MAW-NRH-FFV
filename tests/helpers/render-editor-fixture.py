@@ -20,3 +20,5 @@ output.write_text(
     edit.render_empty_editor_page(json.dumps(edit.ninja_sfx_base_url(output))),
     encoding="utf-8", newline="\n",
 )
+
+# Exercise fixture selection in fork CI only.
