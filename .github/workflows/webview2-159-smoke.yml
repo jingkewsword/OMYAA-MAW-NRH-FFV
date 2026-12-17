@@ -1,0 +1,130 @@
+name: MAW Launcher on WebView2 159
+on:
+  push:
+    branches: [test/webview2-159-launcher-smoke]
+    paths: [.github/workflows/webview2-159-smoke.yml]
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        line: [stable-1, dev-2]
+    steps:
+      - uses: actions/checkout@v5
+        if: matrix.line == 'dev-2'
+        with:
+          repository: Moyf/moys-asr-workflow
+          ref: 9f334e6c0499c3286b1dc5312670d7faa02f128e
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: matrix.line == 'dev-2'
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: astral-sh/setup-uv@v7
+        if: matrix.line == 'dev-2'
+        with:
+          version: '0.13.4'
+      - uses: pnpm/action-setup@v6
+        if: matrix.line == 'dev-2'
+        with:
+          version: 11.28.4
+          run_install: false
+      - uses: actions/setup-node@v5
+        if: matrix.line == 'dev-2'
+        with:
+          node-version: '22.23.4'
+      - name: Build pinned 2.0dev package
+        if: matrix.line == 'dev-2'
+        shell: pwsh
+        run: |
+          uv sync --group build --frozen
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path build -Force | Out-Null
+          curl.exe --fail -L --retry 2 -o build/python-3.11.9-embed-amd64.zip https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          curl.exe --fail -L --retry 2 -o build/get-pip.py https://bootstrap.pypa.io/get-pip.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\build-windows.ps1 -SkipTests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "MAW_TEST_EXE=$((Resolve-Path 'dist\MAW\MAW.exe').Path)" >> $env:GITHUB_ENV
+      - name: Download upstream 1.13.0 Lite
+        if: matrix.line == 'stable-1'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'maw-1.13.0-lite.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'maw-1.13.0-lite'
+          curl.exe --fail -L --retry 2 -o $zip https://github.com/Moyf/moys-asr-workflow/releases/download/v1.13.0/MAW-lite-Windows-x64-v1.13.0.zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-FileHash $zip -Algorithm SHA256 | Format-List
+          Expand-Archive $zip $out
+          $exe = @(Get-ChildItem $out -Filter MAW.exe -Recurse -File)
+          if ($exe.Count -ne 1) { throw 'Expected one MAW.exe' }
+          "MAW_TEST_EXE=$($exe[0].FullName)" >> $env:GITHUB_ENV
+      - name: Check actual Evergreen 159
+        shell: pwsh
+        run: |
+          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id","HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id","HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id")
+          function Read-Runtime { foreach ($k in $keys) { if (Test-Path $k) { (Get-ItemProperty $k -Name pv -ErrorAction SilentlyContinue).pv } } }
+          $wanted = '159.0.4402.55'
+          $v = @(Read-Runtime)
+          if ($wanted -notin $v) {
+            $installer = Join-Path $env:RUNNER_TEMP MicrosoftEdgeWebview2Setup.exe
+            curl.exe --fail -L -o $installer 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Invalid installer signature' }
+            $i = Start-Process $installer -ArgumentList '/silent','/install' -Wait -PassThru
+            Write-Host "Evergreen bootstrapper exit=$($i.ExitCode)"
+            $v = @(Read-Runtime)
+          }
+          Write-Host "Registered WebView2 = $($v -join ', '); Windows = $([Environment]::OSVersion.Version); runner = $env:ImageVersion"
+          if ($wanted -notin $v) { throw 'INCONCLUSIVE: exact 159 runtime not installed' }
+      - name: Open real Launcher and check its rendered controls
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+          $exe = $env:MAW_TEST_EXE
+          $env:PYWEBVIEW_LOG = 'DEBUG'
+          $proc = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\maw-out.txt" -RedirectStandardError "$env:RUNNER_TEMP\maw-err.txt"
+          $seen = $null
+          $ui = $null
+          try {
+            for ($i = 0; $i -lt 45; $i++) {
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "Launcher exited: $($proc.ExitCode)" }
+              $wv = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $proc.Id -and $_.ExecutablePath }
+              foreach ($p in $wv) {
+                $info = (Get-Item -LiteralPath $p.ExecutablePath).VersionInfo
+                if ($info.ProductVersion -like '159.0.4402.55*') { $seen = $info.ProductVersion }
+              }
+              if ($proc.MainWindowHandle -ne 0 -and $seen) {
+                $window = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
+                $doc = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$cond)
+                if ($doc) {
+                  $buttons = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+                  $ui = @($doc.FindAll([System.Windows.Automation.TreeScope]::Descendants,$buttons) | ForEach-Object {$_.Current.Name} | Where-Object { $_ }) -join ', '
+                  if ($ui) { break }
+                }
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (!$seen -or !$ui) { throw "No verified GUI pass: renderer version=$seen ; accessible Launcher buttons=$ui" }
+            Write-Host "PASS: Launcher PID=$($proc.Id), WebView2=$seen, Launcher buttons=$ui"
+          } finally {
+            $proc.Refresh()
+            if (!$proc.HasExited) {
+              $null = $proc.CloseMainWindow()
+              if (!$proc.WaitForExit(5000)) { Stop-Process -Id $proc.Id -Force }
+            }
+            Get-Content "$env:RUNNER_TEMP\maw-out.txt","$env:RUNNER_TEMP\maw-err.txt" -ErrorAction SilentlyContinue | Select-Object -Last 80
+          }
