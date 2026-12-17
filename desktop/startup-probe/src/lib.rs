@@ -1,9 +1,7 @@
-#![cfg_attr(windows, windows_subsystem = "windows")]
-
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::Command,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -160,25 +158,29 @@ fn present(message: &str, _ask: bool) -> bool {
     false
 }
 
-fn main() -> ExitCode {
-    let result = env::current_exe().and_then(|entry| {
-        let app = entry.with_file_name("MAW.exe");
-        if !app.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "同目录没有可启动的 MAW.exe",
-            ));
+/// Called by the graphical bootloader before Python initialization. Explicit
+/// CLI and worker commands keep their existing direct PyInstaller dispatch.
+#[unsafe(no_mangle)]
+pub extern "C" fn maw_startup_should_supervise(argc: std::ffi::c_int) -> std::ffi::c_int {
+    i32::from(argc == 1 && env::var_os(PROBE_ENV).is_none())
+}
+
+/// Monitor the same executable. The per-attempt environment marker sends
+/// its child straight through the original bootloader into Python.
+#[unsafe(no_mangle)]
+pub extern "C" fn maw_startup_supervise() -> std::ffi::c_int {
+    std::panic::catch_unwind(|| {
+        let result = env::current_exe().and_then(|app| run(&app, true));
+        match result {
+            Ok(true) => 0,
+            Ok(false) => 1,
+            Err(e) => {
+                present(&format!("无法完成 MAW 启动诊断。\n系统错误：{e}"), false);
+                1
+            }
         }
-        run(&app, true)
-    });
-    match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            present(&format!("无法完成 MAW 启动诊断。\n系统错误：{e}"), false);
-            ExitCode::FAILURE
-        }
-    }
+    })
+    .unwrap_or(1)
 }
 
 #[cfg(test)]

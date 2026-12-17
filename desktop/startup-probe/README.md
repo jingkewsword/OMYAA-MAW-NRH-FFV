@@ -1,21 +1,29 @@
-# MAW 2.0 可选原生启动诊断
+# MAW 2.0 单 EXE 启动诊断
 
-这是 Windows 优先的评审原型，不替换 `MAW.exe`，不改快捷方式、发行流程、CLI 或 1.x。开发时在 Windows 运行 `cargo build --release --locked --manifest-path desktop/startup-probe/Cargo.toml`，把生成的 `maw-startup-probe.exe` 放在**包含本分支代码**的打包版 `MAW.exe` 旁，手动启动。旧包没有探针信号，不能用来验收。无需安装 Python 或 WebView 即可由探针显示原生报错；主程序照常由现有包提供依赖。
+目标是让 Windows 预览包只交付一个用户入口 `MAW.exe`。Rust 诊断静态链接到 PyInstaller 的图形启动器；用户打开 `MAW.exe` 时，Rust 以独立进程启动**同一份文件**，原有 PyInstaller 启动器读取原有归档并加载 Python。本设计保留既有打包内容、业务接口和解释器路径，不寻找另一个 MAW.exe，也不启动单独的 Python.exe。
 
-## 流程
+## 启动与报错
 
-1. Rust 入口只启动同目录的 `MAW.exe`，记录 Windows 创建进程错误和退出码。进程能启动不等于 Python 已启动。
-2. Python 的 GUI 入口消费单次环境变量，在独立的临时目录写 `python-entry`。变量随即移除，不传给转写或编辑器子进程；标记不写入用户资料或日志，不包含项目内容或凭据。
-3. 只有真实 Launcher 桥接完成配置与核心界面初始化后，才发 `launcher-ready`。静态浏览器演示的 mock 不报原生成功。前端明确失败标为 `launcher-init-error`；没有事件不冒充已确认的 WebView2 HRESULT。已有 MAW 日志与 PyInstaller 报错保持原样。
+- 无参数启动才启用 Rust 监控。带参数的 CLI（含 `--server`）及已有的 `--serve`、`--serve-alignment`、`--transcribe-*` 子命令直接进入既有 PyInstaller 入口。
+- Rust 给同一 EXE 的工作进程传递一次性的本机标记目录。工作进程直接进入原有启动器；Python GUI 入口消费标记环境变量，写入 `python-entry`。
+- 主界面通过真实 Python 桥读取配置并初始化，才报告 `launcher-ready`。前端明确失败写入 `launcher-init-error`。不把窗口存在或演示页当成成功。
+- 非零退出按最后阶段报原始退出码；已退出才可重试一次。启动慢可以继续等或结束观察，Rust 不杀工作进程。原生 Windows 弹窗无需 Python、WebView2 或 GPUI。Windows 直接拦截外层 EXE 时仍由系统报告。
 
-| 状态 | 原型行为 |
-| --- | --- |
-| 宿主缺失 / Windows 无法创建进程 | 系统弹窗报原始错误，不提权、不绕过策略 |
-| 宿主非零退出，没到 Python 探针 / 没到 Launcher 就绪 | 按已到阶段报退出码；已退出后可由用户选择重开一次 |
-| 宿主仍活着且 30 秒未就绪 | 可以再等 30 秒或结束诊断，不杀进程、不自动重开；模态提示显示的是检查时状态，不自动关闭 |
-| 真实 Launcher 就绪、或用户正常退出 | 诊断入口退出，不碰后台任务、已打开工程或保存逻辑 |
-| 外层探针自己被系统拦截 | 程序无法自行弹窗，取决于 Windows 或安装器外层提示 |
+## 评审构建
 
-当前只实现 Win32 `MessageBoxW`，没有实际 GPUI 窗口。GPUI 适合后续承载「展开详情、复制错误码、打开日志」等丰富交互，但状态机和报错入口仍应独立；若 GPUI 初始化失败，保留 Win32。跨平台时共用状态与启动协议，各平台单独实现弹窗和进程细节。2.0 可以是一个用户入口、多个进程，不需要塞进一个 EXE；1.x 如果验证有收益，可独立移植真实就绪和错误提示，不依赖这个 PR。
+`pyinstaller-winmain.patch` 是 [PyInstaller 6.16.0 Windows 启动器](https://github.com/pyinstaller/pyinstaller/blob/v6.16.0/bootloader/src/main.c)的接入补丁。在隔离 Windows 预览环境构建 Rust 静态库，将补丁应用到 PyInstaller 源码，并使用补丁提供的两个环境变量构建 windowed bootloader：
 
-评审重点：一是探针的就绪语义是不是够窄，二是是否值得把可选入口纳入测试包，三是只有明确的反馈需求才加 GPUI。Windows 真实包还应验证正常启动、缺失宿主、提前退出、慢启动，以及重开不会留下第二个宿主。复用现有正常关闭保护；不把浏览器编辑器当完整 Launcher 的替代品。
+```powershell
+# From desktop/startup-probe, build and print the native MSVC linker libraries.
+cargo rustc --release --locked --target x86_64-pc-windows-msvc -- --print native-static-libs
+$env:MAW_NATIVE_STARTUP_LIB = (Resolve-Path "target/x86_64-pc-windows-msvc/release/maw_startup_probe.lib").Path
+# Set MAW_NATIVE_STARTUP_LINK to the space-separated native-static-libs value printed above.
+# In the patched PyInstaller source checkout's bootloader directory:
+python waf all --msvc_targets=amd64
+```
+
+在预览用虚拟环境安装这份 PyInstaller 源码，并用原 MAW spec 打包。未设置静态库时沿用标准启动器；未接入正式 CI 或发版。最终只有原有 MAW 应用可执行文件；运行时资源仍由原打包方案管理。
+
+## 验收
+
+`cargo test --locked` 验证阶段判断；在 Linux 跑 `sh smoke-same-exe.sh`，用同时链接 Rust 监控和系统 CPython 的单个测试程序执行真实 Python 标记入口，测试正常就绪、Python 入口前退出和 CLI/worker 绕过。该夹具不代表 Windows PyInstaller 构建或实际 Launcher 已通过。Windows 预览需验证同一镜像的真实 Launcher 就绪、移走临时测试包的 Python DLL 时出现原生提示、`--server` 浏览器编辑器可保存重开、以及一条内部转写或编辑器服务命令不递归。
