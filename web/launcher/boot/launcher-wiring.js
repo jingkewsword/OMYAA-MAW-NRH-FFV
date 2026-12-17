@@ -90,6 +90,10 @@ document.addEventListener("DOMContentLoaded", () => {
   void init().catch((error) => {
     const message = error && error.message ? error.message : String(error);
     appendLog(`[init] ${message}`);
+    const nativeApi = window.pywebview?.api;
+    if (typeof nativeApi?.report_startup_probe === "function") {
+      void nativeApi.report_startup_probe({ stage: "init-error" }).catch(() => {});
+    }
     setStatus(message);
     revealLauncher();
   });

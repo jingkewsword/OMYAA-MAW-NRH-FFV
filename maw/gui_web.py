@@ -658,6 +658,13 @@ class LauncherApi:
             status = managed_runtime_status(model_cache_root, engine=engine)
         return status
 
+    def report_startup_probe(self, payload: Mapping[str, object] | None = None) -> None:
+        from maw.startup_probe import report_launcher
+
+        requested = payload.get("stage") if isinstance(payload, Mapping) else None
+        if requested in ("ready", "init-error") and self._is_trusted_launcher_source():
+            report_launcher(ready=requested == "ready")
+
     def get_config(self, _payload: Mapping[str, object] | None = None) -> dict[str, object]:
         config = effective_config(self.paths.env_path)
         visible_providers = tuple(item for item in PROVIDERS if not item.hidden)

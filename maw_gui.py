@@ -174,6 +174,9 @@ def run_entrypoint(argv: Sequence[str] | None = None) -> int:
     must continue through unchanged.
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    from maw.startup_probe import begin
+
+    begin(gui=_is_gui_invocation(raw_argv))
     try:
         return main(raw_argv)
     except Exception as error:  # noqa: BLE001 - final executable boundary
