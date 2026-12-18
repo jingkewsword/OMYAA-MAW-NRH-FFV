@@ -24,7 +24,8 @@ git -C $source apply -- $patch
 if ($LASTEXITCODE -ne 0) { throw 'Cannot apply bootloader patch.' }
 $target = 'x86_64-pc-windows-msvc'
 $targetDir = Join-Path $scratch.FullName 'rust-target'
-$log = cargo +stable rustc --manifest-path (Join-Path $probe 'Cargo.toml') --release --locked --target $target --target-dir $targetDir -- --print native-static-libs 2>&1
+# PyInstaller's MSVC bootloader uses the static C runtime (/MT).
+$log = cargo +stable rustc --manifest-path (Join-Path $probe 'Cargo.toml') --release --locked --target $target --target-dir $targetDir -- -C target-feature=+crt-static --print native-static-libs 2>&1
 $rustExit = $LASTEXITCODE
 $log | ForEach-Object { Write-Host $_ }
 $libs = [regex]::Match(($log -join "`n"), 'native-static-libs:\s*([^\r\n]+)')
@@ -35,7 +36,7 @@ $env:MAW_NATIVE_STARTUP_LINK = $libs.Groups[1].Value.Trim()
 Push-Location (Join-Path $source 'bootloader')
 try {
     # Waf's platform key is x64; amd64 is its internal compiler CPU name.
-    python waf all --msvc_targets=x64
+    python waf configure build_releasew install_releasew --msvc_targets=x64
     if ($LASTEXITCODE -ne 0) { throw 'Patched PyInstaller bootloader build failed.' }
 }
 finally {
