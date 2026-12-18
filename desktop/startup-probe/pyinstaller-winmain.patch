@@ -23,7 +23,18 @@ diff --git a/bootloader/src/main.c b/bootloader/src/main.c
 diff --git a/bootloader/wscript b/bootloader/wscript
 --- a/bootloader/wscript
 +++ b/bootloader/wscript
-@@ -786,4 +786,11 @@
+@@ -420,7 +420,9 @@
+     # Allow to use Clang if preferred.
+-    if ctx.options.clang:
++    if os.environ.get("MAW_NATIVE_STARTUP_LIB"):
++        ctx.load('msvc')
++    elif ctx.options.clang:
+         ctx.load('clang')
+     # Allow to use gcc if preferred.
+     elif ctx.options.gcc:
+         ctx.load('gcc')
+     else:
+@@ -786,4 +788,11 @@
                  # default 6.00 (x86, x64) and 6.02 (ARM) should be fine for our purposes.
                  ctx.env.append_value('LINKFLAGS', '/SUBSYSTEM:WINDOWS')
 +                probe_lib = os.environ.get("MAW_NATIVE_STARTUP_LIB")

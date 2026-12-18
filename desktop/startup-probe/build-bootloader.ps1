@@ -34,7 +34,8 @@ $env:MAW_NATIVE_STARTUP_LIB = (Resolve-Path -LiteralPath $lib).Path
 $env:MAW_NATIVE_STARTUP_LINK = $libs.Groups[1].Value.Trim()
 Push-Location (Join-Path $source 'bootloader')
 try {
-    python waf all --msvc_targets=amd64
+    # Waf's platform key is x64; amd64 is its internal compiler CPU name.
+    python waf all --msvc_targets=x64
     if ($LASTEXITCODE -ne 0) { throw 'Patched PyInstaller bootloader build failed.' }
 }
 finally {
