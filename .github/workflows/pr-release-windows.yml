@@ -82,22 +82,6 @@ jobs:
       - name: Build MAW bundle
         shell: pwsh
         run: .\scripts\build-windows.ps1 -SkipTests -NativeStartupProbe:($env:MAW_NATIVE_STARTUP_PREVIEW -eq 'true')
-      - name: Smoke the real no-argument Rust launch path
-        if: env.MAW_NATIVE_STARTUP_PREVIEW == 'true'
-        shell: pwsh
-        run: |
-          .\desktop\startup-probe\smoke-windows.ps1 -ExePath 'dist\MAW\MAW.exe' |
-            Tee-Object -FilePath 'build/native-startup-probe/handshake.json'
-      - name: Preserve native startup build provenance
-        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true' && hashFiles('build/native-startup-probe/bootloader.json') != ''
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows-native-startup-provenance
-          path: |
-            build/native-startup-probe/bootloader.json
-            build/native-startup-probe/handshake.json
-          if-no-files-found: error
-          retention-days: 7
       - name: Verify bundled FAQ and runtime requirements
         shell: pwsh
         run: |
@@ -125,6 +109,22 @@ jobs:
             .artifacts/packaged-editor-smoke/
             .artifacts/checks/
           include-hidden-files: true
+          retention-days: 7
+      - name: Smoke the real no-argument Rust launch path
+        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true' && hashFiles('build/native-startup-probe/bootloader.json') != '' && hashFiles('dist/MAW/MAW.exe') != ''
+        shell: pwsh
+        run: |
+          .\desktop\startup-probe\smoke-windows.ps1 -ExePath 'dist\MAW\MAW.exe' |
+            Tee-Object -FilePath 'build/native-startup-probe/handshake.json'
+      - name: Preserve native startup build provenance
+        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true' && hashFiles('build/native-startup-probe/bootloader.json') != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-native-startup-provenance
+          path: |
+            build/native-startup-probe/bootloader.json
+            build/native-startup-probe/handshake.json
+          if-no-files-found: error
           retention-days: 7
       - name: Verify no FFmpeg is bundled
         shell: pwsh

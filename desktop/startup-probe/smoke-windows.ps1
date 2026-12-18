@@ -18,23 +18,53 @@ try {
     $started = Start-Process -FilePath $exe -PassThru
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     $marks = @{}
+    $attemptSeen = $false
+    $workerCimError = $null
     while ($deadline.Elapsed.TotalSeconds -lt 40) {
         foreach ($e in @(Get-Event -SourceIdentifier $id -ErrorAction SilentlyContinue)) {
             $path = $e.SourceEventArgs.FullPath
-            if ($path -match '[\\/]maw-startup-probe-(\d+)-[^\\/]+[\\/](python-entry|launcher-ready)$' -and
+            if ($path -match '[\\/]maw-startup-probe-(\d+)-[^\\/]+[\\/](python-entry|launcher-ready|launcher-init-error)$' -and
                 [int]$Matches[1] -eq $started.Id) {
                 $marks[$Matches[2]] = Split-Path -Parent $path
             }
             Remove-Event -EventIdentifier $e.EventIdentifier
         }
+        foreach ($attempt in @(Get-ChildItem -LiteralPath $tmp.FullName -Directory -Filter "maw-startup-probe-$($started.Id)-*")) {
+            $attemptSeen = $true
+            foreach ($mark in @('python-entry', 'launcher-ready', 'launcher-init-error')) {
+                if (Test-Path -LiteralPath (Join-Path $attempt.FullName $mark) -PathType Leaf) {
+                    $marks[$mark] = $attempt.FullName
+                }
+            }
+        }
         if (-not $worker) {
-            $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($started.Id)" |
-                Where-Object { $_.ExecutablePath -eq $exe } | Select-Object -First 1
+            try {
+                $worker = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($started.Id)" |
+                    Where-Object { $_.ExecutablePath -eq $exe } | Select-Object -First 1
+            } catch {
+                $workerCimError = $_.Exception.Message
+            }
         }
         $started.Refresh()
         if ($started.HasExited -and $marks.ContainsKey('launcher-ready') -and $worker) { break }
         Start-Sleep -Milliseconds 200
     }
+    $supervisorExit = if ($started.HasExited) { $started.ExitCode } else { 'running' }
+    $workerPid = if ($worker) { $worker.ProcessId } else { $null }
+    $workerWindow = if ($worker) {
+        $observed = Get-Process -Id $worker.ProcessId -ErrorAction SilentlyContinue
+        if ($observed) { $observed.MainWindowTitle }
+    }
+    Write-Host ([ordered]@{
+        supervisorPid = $started.Id
+        supervisorExit = $supervisorExit
+        supervisorWindow = $started.MainWindowTitle
+        attemptSeen = ($attemptSeen -or $marks.Count -gt 0)
+        observedMarkers = @($marks.Keys | Sort-Object)
+        workerPid = $workerPid
+        workerWindow = $workerWindow
+        workerCimError = $workerCimError
+    } | ConvertTo-Json -Compress)
     if (-not $started.HasExited -or $started.ExitCode -ne 0 -or -not $worker -or
         -not $marks.ContainsKey('python-entry') -or -not $marks.ContainsKey('launcher-ready') -or
         $marks['python-entry'] -ne $marks['launcher-ready']) {
