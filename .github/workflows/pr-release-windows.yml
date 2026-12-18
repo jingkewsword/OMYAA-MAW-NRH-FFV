@@ -38,6 +38,7 @@ jobs:
     timeout-minutes: 30
     env:
       PYTHONUTF8: '1'
+      MAW_NATIVE_STARTUP_PREVIEW: ${{ github.repository == 'jingkewsword/OMYAA-MAW-NRH-FFV' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'draft/native-startup-diagnostics' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
@@ -75,9 +76,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Embedded Python download failed.' }
           curl.exe -L --retry 3 --connect-timeout 20 --max-time 120 -o build/get-pip.py https://bootstrap.pypa.io/get-pip.py
           if ($LASTEXITCODE -ne 0) { throw 'Bootstrap download failed.' }
+      - name: Prepare Rust x64 for the native startup draft
+        if: env.MAW_NATIVE_STARTUP_PREVIEW == 'true'
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
       - name: Build MAW bundle
         shell: pwsh
-        run: .\scripts\build-windows.ps1 -SkipTests
+        run: .\scripts\build-windows.ps1 -SkipTests -NativeStartupProbe:($env:MAW_NATIVE_STARTUP_PREVIEW -eq 'true')
+      - name: Smoke the real no-argument Rust launch path
+        if: env.MAW_NATIVE_STARTUP_PREVIEW == 'true'
+        shell: pwsh
+        run: |
+          .\desktop\startup-probe\smoke-windows.ps1 -ExePath 'dist\MAW\MAW.exe' |
+            Tee-Object -FilePath 'build/native-startup-probe/handshake.json'
+      - name: Preserve native startup build provenance
+        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-native-startup-provenance
+          path: |
+            build/native-startup-probe/bootloader.json
+            build/native-startup-probe/handshake.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify bundled FAQ and runtime requirements
         shell: pwsh
         run: |
