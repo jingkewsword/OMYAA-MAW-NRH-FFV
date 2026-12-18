@@ -89,7 +89,7 @@ jobs:
           .\desktop\startup-probe\smoke-windows.ps1 -ExePath 'dist\MAW\MAW.exe' |
             Tee-Object -FilePath 'build/native-startup-probe/handshake.json'
       - name: Preserve native startup build provenance
-        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true'
+        if: always() && env.MAW_NATIVE_STARTUP_PREVIEW == 'true' && hashFiles('build/native-startup-probe/bootloader.json') != ''
         uses: actions/upload-artifact@v6
         with:
           name: windows-native-startup-provenance
