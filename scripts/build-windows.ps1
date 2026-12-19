@@ -1,5 +1,6 @@
 param(
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$NativeStartupProbe
 )
 
 Set-StrictMode -Version Latest
@@ -36,7 +37,44 @@ try {
         uv run python -m unittest tests.test_packaging_contract
     }
 
-    uv run --group build pyinstaller --noconfirm --clean $SpecPath
+    $originalBootloader = $null
+    try {
+        if ($NativeStartupProbe) {
+            $probeDir = Join-Path $RepoRoot 'build/native-startup-probe'
+            & (Join-Path $RepoRoot 'desktop/startup-probe/build-bootloader.ps1') -OutputDirectory $probeDir
+            $pinnedBootloader = uv run --no-sync python -c "import pathlib, PyInstaller; assert PyInstaller.__version__ == '6.16.0'; print(pathlib.Path(PyInstaller.__file__).parent / 'bootloader' / 'Windows-64bit-intel' / 'runw.exe')"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $pinnedBootloader -PathType Leaf)) {
+                throw 'Locked Windows x64 PyInstaller bootloader not found.'
+            }
+            $backup = "$pinnedBootloader.maw-original"
+            Move-Item -LiteralPath $pinnedBootloader -Destination $backup -ErrorAction Stop
+            $originalBootloader = $backup
+            $custom = Join-Path $probeDir 'runw.exe'
+            Copy-Item -LiteralPath $custom -Destination $pinnedBootloader
+            $expected = (Get-FileHash -LiteralPath $custom).Hash
+            if ($expected -eq (Get-FileHash -LiteralPath $backup).Hash -or
+                $expected -ne (Get-FileHash -LiteralPath $pinnedBootloader).Hash) {
+                throw 'Did not install a distinct patched bootloader.'
+            }
+            uv run --no-sync --group build pyinstaller --noconfirm --clean $SpecPath
+        } else {
+            uv run --group build pyinstaller --noconfirm --clean $SpecPath
+        }
+        if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)." }
+        if ($NativeStartupProbe) {
+            $receipt = Join-Path $probeDir 'bootloader.json'
+            $record = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json -AsHashtable
+            $record['mawExeSha256'] = (Get-FileHash -LiteralPath $ExePath).Hash
+            $record | ConvertTo-Json | Set-Content -LiteralPath $receipt
+        }
+    }
+    finally {
+        if ($originalBootloader) {
+            if (Test-Path -LiteralPath $pinnedBootloader) { Remove-Item -LiteralPath $pinnedBootloader }
+            Move-Item -LiteralPath $originalBootloader -Destination $pinnedBootloader
+        }
+    }
+
 
     if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
         throw "PyInstaller completed but did not create dist\MAW\MAW.exe."
