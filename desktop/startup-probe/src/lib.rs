@@ -127,7 +127,18 @@ fn run(app: &Path, retry: bool) -> io::Result<Option<bool>> {
         .spawn()?;
     let started = Instant::now();
     loop {
-        let exit = child.try_wait()?.map(|status| status.code().unwrap_or(-1));
+        let exit = match child.try_wait() {
+            Ok(status) => status.map(|status| status.code().unwrap_or(-1)),
+            Err(_) => {
+                // The child may still be alive. Never launch a replacement or
+                // hold the executable in a diagnostic modal on this path.
+                let _ = fs::write(attempt.0.join("observation.txt"), format!(
+                    "MAW startup observation: worker state unavailable\nworker_pid={}\nThe worker was left running.\n",
+                    child.id()
+                ));
+                return Ok(Some(true));
+            }
+        };
         match state(&attempt.0, exit, started.elapsed()) {
             State::Ready | State::ErrorReported => return Ok(Some(true)),
             State::Wait => thread::sleep(Duration::from_millis(150)),
@@ -147,7 +158,7 @@ fn run(app: &Path, retry: bool) -> io::Result<Option<bool>> {
                 ));
                 return Ok(Some(true));
             }
-            State::Exited { code: 0, js_error: false, .. } => return Ok(Some(true)),
+            State::Exited { code: 0, .. } => return Ok(Some(true)),
             State::Exited {
                 stage: last_stage,
                 js_error,
