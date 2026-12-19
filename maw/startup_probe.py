@@ -34,6 +34,12 @@ def begin(*, gui: bool) -> None:
         _attempt = None
 
 
+def report_stage(stage: str) -> None:
+    """Publish only factual milestones; a loaded page is not bridge readiness."""
+    if stage in ("webview-starting", "launcher-page-loaded", "python-error-reported"):
+        _mark(stage)
+
+
 def report_launcher(*, ready: bool) -> None:
     _mark("launcher-ready" if ready else "launcher-init-error")
 

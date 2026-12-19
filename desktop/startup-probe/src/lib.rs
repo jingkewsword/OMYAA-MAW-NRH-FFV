@@ -13,20 +13,54 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Ready,
+    ErrorReported,
     Wait,
-    Timeout(bool),
+    Timeout(Stage),
     Exited {
-        python: bool,
+        stage: Stage,
         js_error: bool,
         code: i32,
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    BeforePython,
+    Python,
+    WebView,
+    Page,
+}
+
+fn stage(path: &Path) -> Stage {
+    if path.join("launcher-page-loaded").is_file() {
+        Stage::Page
+    } else if path.join("webview-starting").is_file() {
+        Stage::WebView
+    } else if path.join("python-entry").is_file() {
+        Stage::Python
+    } else {
+        Stage::BeforePython
+    }
+}
+
+fn stage_message(stage: Stage) -> &'static str {
+    match stage {
+        Stage::BeforePython => "尚未收到 MAW 的 Python 启动信号。",
+        Stage::Python => "Python 已进入 MAW，正在准备 Launcher。",
+        Stage::WebView => "已开始创建界面，尚未收到 Launcher 页面加载信号。",
+        Stage::Page => "Launcher 页面已加载，尚未确认前端与 Python 桥初始化完成。",
+    }
+}
+
 fn state(path: &Path, exit: Option<i32>, elapsed: Duration) -> State {
-    let python = path.join("python-entry").is_file();
+    // The Python boundary owns its existing error dialog and traceback. Do not
+    // place a second native dialog over it, including while that dialog is open.
+    if path.join("python-error-reported").is_file() {
+        return State::ErrorReported;
+    }
     if let Some(code) = exit {
         return State::Exited {
-            python,
+            stage: stage(path),
             js_error: path.join("launcher-init-error").is_file(),
             code,
         };
@@ -35,7 +69,7 @@ fn state(path: &Path, exit: Option<i32>, elapsed: Duration) -> State {
         return State::Ready;
     }
     if elapsed >= TIMEOUT {
-        State::Timeout(python)
+        State::Timeout(stage(path))
     } else {
         State::Wait
     }
@@ -65,15 +99,22 @@ impl Attempt {
 }
 impl Drop for Attempt {
     fn drop(&mut self) {
-        for marker in ["python-entry", "launcher-ready", "launcher-init-error"] {
+        for marker in [
+            "python-entry", "webview-starting", "launcher-page-loaded",
+            "launcher-ready", "launcher-init-error", "python-error-reported",
+        ] {
             let _ = fs::remove_file(self.0.join(marker));
         }
         let _ = fs::remove_dir(&self.0);
     }
 }
 
-fn run(app: &Path, retry: bool) -> io::Result<bool> {
-    let attempt = Attempt::create()?;
+// None requests direct bootloader dispatch, only before a child is created.
+fn run(app: &Path, retry: bool) -> io::Result<Option<bool>> {
+    let attempt = match Attempt::create() {
+        Ok(attempt) => attempt,
+        Err(_) => return Ok(None),
+    };
     let mut child = Command::new(app)
         .env(PROBE_ENV, &attempt.0)
         .env(
@@ -84,45 +125,52 @@ fn run(app: &Path, retry: bool) -> io::Result<bool> {
                 .expect("startup attempt must have a parent"),
         )
         .spawn()?;
-    let mut started = Instant::now();
+    let started = Instant::now();
     loop {
-        let exit = child.try_wait()?.map(|status| status.code().unwrap_or(-1));
-        match state(&attempt.0, exit, started.elapsed()) {
-            State::Ready => return Ok(true),
-            State::Wait => thread::sleep(Duration::from_millis(150)),
-            State::Timeout(python) => {
-                let stage = if attempt.0.join("launcher-init-error").is_file() {
-                    "Launcher 前端初始化失败。请查看 MAW 日志。"
-                } else if python {
-                    "Python 已进入 MAW，但还没确认 Launcher 可用。"
-                } else {
-                    "尚未收到 MAW 的 Python 启动信号。"
-                };
-                if !present(
-                    &format!(
-                        "{stage}\n\n检查时 MAW 进程仍在运行。是否再等 30 秒？选“否”仅结束这次诊断，不关闭 MAW。"
-                    ),
-                    true,
-                ) {
-                    return Ok(true);
-                }
-                started = Instant::now();
+        let exit = match child.try_wait() {
+            Ok(status) => status.map(|status| status.code().unwrap_or(-1)),
+            Err(_) => {
+                // The child may still be alive. Never launch a replacement or
+                // hold the executable in a diagnostic modal on this path.
+                let _ = fs::write(attempt.0.join("observation.txt"), format!(
+                    "MAW startup observation: worker state unavailable\nworker_pid={}\nThe worker was left running.\n",
+                    child.id()
+                ));
+                return Ok(Some(true));
             }
-            State::Exited { code: 0, .. } => return Ok(true),
+        };
+        match state(&attempt.0, exit, started.elapsed()) {
+            State::Ready | State::ErrorReported => return Ok(Some(true)),
+            State::Wait => thread::sleep(Duration::from_millis(150)),
+            State::Timeout(last_stage) => {
+                let stage = if attempt.0.join("launcher-init-error").is_file() {
+                    "Launcher 前端报告初始化失败。请查看 MAW 日志。"
+                } else {
+                    stage_message(last_stage)
+                };
+                // A live worker can become usable while a modal is open, then
+                // ask an installer to replace this same executable. Leave a
+                // bounded observation receipt and release the supervisor image.
+                // This is not readiness and not permission to install updates.
+                let _ = fs::write(attempt.0.join("observation.txt"), format!(
+                    "MAW startup observation: unconfirmed after 30 seconds\n{stage}\nworker_pid={}\nThe worker was left running.\n",
+                    child.id()
+                ));
+                return Ok(Some(true));
+            }
+            State::Exited { code: 0, .. } => return Ok(Some(true)),
             State::Exited {
-                python,
+                stage: last_stage,
                 js_error,
                 code,
             } => {
                 let stage = if js_error {
                     "Launcher 前端初始化失败。"
-                } else if python {
-                    "Python 已启动，Launcher 未就绪就退出了。"
                 } else {
-                    "MAW 未到达 Python 入口就退出了。"
+                    stage_message(last_stage)
                 };
                 let mut body = format!(
-                    "{stage}\n退出码：0x{:08X}（{}）\n请保留这个错误码和已有的 MAW 日志。",
+                    "{stage}\nMAW 在就绪前退出。\n退出码：0x{:08X}（{}）\n请保留这个错误码和已有的 MAW 日志。",
                     code as u32, code
                 );
                 if retry {
@@ -131,7 +179,7 @@ fn run(app: &Path, retry: bool) -> io::Result<bool> {
                 if present(&body, retry) && retry {
                     return run(app, false);
                 }
-                return Ok(false);
+                return Ok(Some(false));
             }
         }
     }
@@ -172,8 +220,11 @@ pub extern "C" fn maw_startup_supervise() -> std::ffi::c_int {
     std::panic::catch_unwind(|| {
         let result = env::current_exe().and_then(|app| run(&app, true));
         match result {
-            Ok(true) => 0,
-            Ok(false) => 1,
+            Ok(Some(true)) => 0,
+            Ok(Some(false)) => 1,
+            // No worker was started: continue the original bootloader in this
+            // process. A broken diagnostic temp directory must not block MAW.
+            Ok(None) => -1,
             Err(e) => {
                 present(&format!("无法完成 MAW 启动诊断。\n系统错误：{e}"), false);
                 1
@@ -189,22 +240,26 @@ mod tests {
     #[test]
     fn stages_require_real_markers_and_keep_exit_code() {
         let a = Attempt::create().unwrap();
-        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(false));
+        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(Stage::BeforePython));
         assert_eq!(
             state(&a.0, Some(5), TIMEOUT),
             State::Exited {
-                python: false,
+                stage: Stage::BeforePython,
                 js_error: false,
                 code: 5
             }
         );
         fs::write(a.0.join("python-entry"), []).unwrap();
-        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(true));
+        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(Stage::Python));
+        fs::write(a.0.join("webview-starting"), []).unwrap();
+        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(Stage::WebView));
+        fs::write(a.0.join("launcher-page-loaded"), []).unwrap();
+        assert_eq!(state(&a.0, None, TIMEOUT), State::Timeout(Stage::Page));
         fs::write(a.0.join("launcher-init-error"), []).unwrap();
         assert_eq!(
             state(&a.0, Some(9), TIMEOUT),
             State::Exited {
-                python: true,
+                stage: Stage::Page,
                 js_error: true,
                 code: 9
             }
@@ -215,5 +270,8 @@ mod tests {
             state(&a.0, Some(9), Duration::ZERO),
             State::Exited { code: 9, .. }
         ));
+        fs::write(a.0.join("python-error-reported"), []).unwrap();
+        assert_eq!(state(&a.0, None, TIMEOUT), State::ErrorReported);
+        assert_eq!(state(&a.0, Some(9), TIMEOUT), State::ErrorReported);
     }
 }

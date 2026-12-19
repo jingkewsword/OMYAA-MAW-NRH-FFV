@@ -4268,6 +4268,7 @@ def _launcher_url_matches(current: str | None, expected: str | None) -> bool:
 
 def run_app(*, debug: bool = False, devtools: bool = False, server_port: int | None = None) -> None:
     import webview
+    from maw.startup_probe import report_stage
 
     # pywebview opens DevTools automatically in debug mode when this setting is
     # enabled. Keep debug mode and automatic DevTools opening independently
@@ -4288,6 +4289,7 @@ def run_app(*, debug: bool = False, devtools: bool = False, server_port: int | N
     api = LauncherApi(paths=paths, default_server_port=server_port, log_sink=log_sink)
     install_stdio_tee(log_sink)
     launcher_url = paths.launcher_html.resolve().as_uri()
+    report_stage("webview-starting")
     window = webview.create_window(
         WINDOW_TITLE,
         url=launcher_url,
@@ -4305,6 +4307,7 @@ def run_app(*, debug: bool = False, devtools: bool = False, server_port: int | N
         window.events.shown += lambda: apply_dark_title_bar(WINDOW_TITLE)
 
         def _on_loaded() -> None:
+            report_stage("launcher-page-loaded")
             api.pump.start()
 
         def _trusted_launcher_page() -> bool:

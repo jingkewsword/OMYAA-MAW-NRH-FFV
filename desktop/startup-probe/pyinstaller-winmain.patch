@@ -10,12 +10,15 @@ diff --git a/bootloader/src/main.c b/bootloader/src/main.c
 +#endif
 +
  /* Entry point for Windows when console=False */
-@@ -46,3 +51,9 @@
+@@ -46,3 +51,12 @@
      )
  {
 +#if defined(MAW_NATIVE_STARTUP_PROBE)
 +    if (maw_startup_should_supervise(__argc)) {
-+        return maw_startup_supervise();
++        int status = maw_startup_supervise();
++        if (status >= 0) {
++            return status;
++        }
 +    }
 +#endif
 +

@@ -17,7 +17,12 @@ extern int maw_startup_should_supervise(int argc);
 extern int maw_startup_supervise(void);
 
 int main(int argc, char **argv) {
-    if (maw_startup_should_supervise(argc)) return maw_startup_supervise();
+    if (maw_startup_should_supervise(argc)) {
+        int status = maw_startup_supervise();
+        if (status >= 0) return status;
+        puts("direct-bootloader-fallback");
+        return 0;
+    }
     const char *marker = getenv("MAW_STARTUP_PROBE_DIR");
     if (argc > 1) {
         if (marker != NULL) return 21;
@@ -46,6 +51,10 @@ cc $(python3-config --embed --cflags) "$tmp/boot.c" "$tmp/target/debug/libmaw_st
     $(python3-config --embed --ldflags) -Wl,-rpath,"$python_lib" -o "$tmp/MAW"
 export PYTHONPATH="$repo"
 "$tmp/MAW"
+# A renamed user entry is supported; updater naming is not hard-coded.
+cp "$tmp/MAW" "$tmp/MAW-Starlight"
+"$tmp/MAW-Starlight"
+test "$(TMPDIR="$tmp/missing-temp-root" "$tmp/MAW")" = direct-bootloader-fallback
 status=0
 MAW_TEST_ABORT_BEFORE_PYTHON=1 "$tmp/MAW" >"$tmp/error" 2>&1 || status=$?
 test "$status" -eq 1
@@ -53,4 +62,4 @@ grep -q '0x00000009' "$tmp/error"
 for flag in --server --serve --serve-alignment --transcribe-local; do
     test "$("$tmp/MAW" "$flag")" = "$flag"
 done
-printf '%s\n' 'same-image ready, early failure, and four explicit worker/CLI flags passed'
+printf '%s\n' 'same-image Python fixture, renamed entry, direct fallback, early failure, and four CLI flags passed'
