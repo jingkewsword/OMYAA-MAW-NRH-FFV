@@ -174,11 +174,18 @@ def run_entrypoint(argv: Sequence[str] | None = None) -> int:
     must continue through unchanged.
     """
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    from maw.startup_probe import begin, report_stage
+
+    begin(gui=_is_gui_invocation(raw_argv))
     try:
         return main(raw_argv)
     except Exception as error:  # noqa: BLE001 - final executable boundary
         context = error_context()
         if _is_gui_invocation(raw_argv):
+            # This boundary already owns the native hint / frozen traceback.
+            # Signal before displaying a modal so the supervisor leaves the
+            # existing error UI in charge and adds no second error dialog.
+            report_stage("python-error-reported")
             if not _is_windows_blocked_runtime_error(error):
                 if sys.platform == "win32":
                     log_path = _write_startup_error_log(error, context=context)

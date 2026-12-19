@@ -115,13 +115,25 @@ class EditorEntryRetirementTests(unittest.TestCase):
     def test_packaging_two_excludes_legacy_html_but_keeps_server_assets(self):
         # Execute the actual shared spec with PyInstaller's builders replaced;
         # this checks the data manifest, not a native installed application.
+        generated_bundles = {
+            ROOT / "web" / kind / "boot" / f"{kind}-bundle.{suffix}"
+            for kind in ("editor", "launcher")
+            for suffix in ("js", "meta.json")
+        }
+        original_is_file = Path.is_file
+
+        def is_file(path):
+            return path in generated_bundles or original_is_file(path)
+
         for version, expected in [("1.9.0", True), ("2.0.0-beta.1", False)]:
             captured = []
             def analysis(*args, **kwargs):
                 captured.extend(kwargs["datas"])
                 return SimpleNamespace(pure=[], scripts=[], binaries=[], datas=[])
             with self.subTest(version=version), \
-                 mock.patch.object(policy, "app_version", return_value=version):
+                 mock.patch.object(policy, "app_version", return_value=version), \
+                 mock.patch.object(Path, "is_file", is_file), \
+                 mock.patch("maw.web_build.bundle_status", return_value=("fresh", "")):
                 spec_directory = ROOT / "scripts" / "packaging"
                 runpy.run_path(str(spec_directory / "MAW.spec"), init_globals={
                     "SPECPATH": str(spec_directory), "Analysis": analysis,

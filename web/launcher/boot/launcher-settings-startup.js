@@ -244,4 +244,7 @@ async function init() {
   initializeLauncherWorkflow();
   initializeLauncherProjects();
   refreshStartupState();
+  if (typeof realApi?.report_startup_probe === "function") {
+    void realApi.report_startup_probe({ stage: "ready" }).catch(() => {});
+  }
 }
