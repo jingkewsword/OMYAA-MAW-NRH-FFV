@@ -262,4 +262,7 @@ async function init() {
   revealLauncher();
   window.dispatchEvent(new CustomEvent("mawlauncherready"));
   refreshStartupState();
+  if (typeof realApi?.report_startup_probe === "function") {
+    void realApi.report_startup_probe({ stage: "ready" }).catch(() => {});
+  }
 }
