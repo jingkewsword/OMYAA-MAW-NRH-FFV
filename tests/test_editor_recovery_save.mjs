@@ -383,7 +383,7 @@ function indicatorFixture() {
       projectEpoch: 0,
       noteSavedSegments() {},
       markSaved() {},
-      savedMainCueTextDiffers(index, {cachedOnly}) {
+      savedCueTextDiffers(index, {cachedOnly}) {
         textChecks.push({index, cachedOnly});
         return state.textDiffers;
       },
@@ -458,6 +458,9 @@ test('typing and the next poll skip the full check while saved text proves the e
   assert.deepEqual(view.textChecks, [{index: 4, cachedOnly: false}, {index: 4, cachedOnly: true}]);
   assert.equal(view.fullCheckCount(), checksBefore);
   view.fireDirtyEvent();
+  const hint = { trackId: 'secondary', index: 4 };
+  for (let i = 0; i < 128; i++) view.batch(() => view.fireDirtyEvent(), hint);
+  assert.equal(view.textChecks.at(-1).index, hint);
   assert.equal(view.fullCheckCount(), checksBefore, 'a later event rechecks the saved text first');
   view.state.textDiffers = false;
   view.runTick();

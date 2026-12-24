@@ -66,6 +66,7 @@
       "the O(1) poll self-heals when an epoch bump was missed by the event path",
       "the indicator dot reflects the dirty state reported by the save module on every refresh",
       "saved main text evidence follows the acknowledged checkpoint, even for empty text",
+      "saved text evidence distinguishes matching cue IDs across tracks and checkpoints",
       "the main text evidence stays unavailable until a valid new checkpoint is established",
       "only the current project load can release saving, and replacement cancels registered media work",
       "superseded project waits finish immediately while late transport completion remains observed",
