@@ -612,6 +612,29 @@ class PostprocessPipelineTests(CompactContainerAssertions, unittest.TestCase):
         self.assertEqual(en[2].name, "clip-en.postprocess.translate-en.srt")
         self.assertIn("译文", en[2].read_text(encoding="utf-8"))
 
+    def test_translation_reloads_source_after_same_size_external_edit(self) -> None:
+        from maw.postprocess_translation import PreparedTranslation, attach_translation_project, translation_key
+
+        source = read_project(self.project)
+        translation = read_project(self.project)
+        main_segments(translation)[0]["text"] = "corrected"
+        prepared = PreparedTranslation(
+            translation_key(source, translation, "en"),
+            attach_translation_project(source, translation, target="en"),
+        )
+        translated = SubtitleArtifact(self.project, self.srt, self.project, self.srt,
+                                      translation_project=translation, prepared_translation=prepared)
+        original = self.project.read_text(encoding="utf-8")
+        self.project.write_text(original.replace("错字", "新字"), encoding="utf-8")
+        result = _attach_translation_track(
+            source_project_path=self.project, source_srt_path=self.srt, translated_artifact=translated,
+            target="en", output_directory=self.root / "run",
+        )
+        assert result.project_path
+        combined = read_project(result.project_path)
+        self.assertEqual(main_segments(combined)[0]["text"], "新字")
+        self.assertEqual(extension_tracks(combined)[0]["segments"][0]["text"], "corrected")
+
     def test_pipeline_keeps_blank_strict_translation_cue_in_place(self) -> None:
         self.project.write_text(
             json.dumps({
@@ -641,7 +664,8 @@ class PostprocessPipelineTests(CompactContainerAssertions, unittest.TestCase):
             }
 
         translate_step = {"id": "translate", "enabled": True, "providerId": "deepseek", "target": "en", "customPrompt": ""}
-        with mock.patch("maw.postprocess_pipeline.complete_subtitle_groups", side_effect=fake_complete):
+        with mock.patch("maw.postprocess_pipeline.complete_subtitle_groups", side_effect=fake_complete), \
+                mock.patch("maw.postprocess_pipeline.attach_translation_project", side_effect=AssertionError("duplicate composition")):
             result = run_postprocess_pipeline(
                 self.plan(translate_step, retain=True),
                 media_path=self.media,

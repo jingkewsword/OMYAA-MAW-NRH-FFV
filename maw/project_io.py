@@ -174,8 +174,22 @@ def serialize_mosp(
 ) -> str:
     """Validate/import a detached project and serialize only canonical v3."""
 
+    return serialize_normalized_mosp(
+        normalize_project(dict(project)), media_path=media_path,
+        ffprobe_path=ffprobe_path, selected_audio_track=selected_audio_track,
+    )
+
+
+def serialize_normalized_mosp(
+    project: Mapping[str, Any],
+    *,
+    media_path: Path | str | None = None,
+    ffprobe_path: Path | str | None = None,
+    selected_audio_track: int | None = None,
+) -> str:
+    """Reuse the input normalization; validate the actual persisted fields after enrichment."""
     enriched = enrich_project_media_metadata(
-        normalize_project(dict(project)),
+        project,
         media_path,
         ffprobe_path=ffprobe_path,
     )
@@ -184,7 +198,8 @@ def serialize_mosp(
         merged_metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
         merged_metadata["selected_audio_track"] = selected_audio_track
         enriched["media_metadata"] = merged_metadata
-    canonical = normalize_project(strip_inline_caches(enriched))
+    # normalize_project already detaches its input, including nested cue metadata.
+    canonical = normalize_project(_persistent_fields(enriched))
     canonical = {"schema": canonical["schema"], **canonical}
     return json.dumps(canonical, ensure_ascii=False, indent=2) + "\n"
 

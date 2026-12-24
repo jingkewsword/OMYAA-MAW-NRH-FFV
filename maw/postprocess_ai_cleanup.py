@@ -260,7 +260,7 @@ def run_ai_cleanup(
     if not isinstance(segments, list) or not segments:
         raise AiCleanupError("字幕工程中没有可整理的字幕段。")
 
-    original_project = copy.deepcopy(project)
+    original_project = copy.deepcopy(project) if request.generate_comparison else None
     clips = _build_clips(segments, script_lines, project=project)
     _raise_if_cancelled(is_cancelled)
     trace = CleanupTrace(complete, base=source_project or source_srt, directory=request.output_directory)
@@ -414,8 +414,17 @@ def run_ai_cleanup(
             output_directory=request.output_directory,
             media_path=request.media_path,
             stats=stats,
-            comparison_source=original_project if request.generate_comparison else None,
-            comparison_rows=[{ "id": str(segments[c.segment_index]["id"]), "decision": resolved[c.id], "reason": reasons[c.id], "deleteItems": [c.source_item_indices[i] for i in decisions[c.id].get("deleteItems", [])] if resolved[c.id] == DECISION_EDIT else [] } for c in clips],
+            comparison_source=original_project,
+            comparison_rows=[
+                {
+                    "id": str(segments[c.segment_index]["id"]),
+                    "decision": resolved[c.id],
+                    "reason": reasons[c.id],
+                    "deleteItems": [c.source_item_indices[i] for i in decisions[c.id].get("deleteItems", [])]
+                    if resolved[c.id] == DECISION_EDIT else [],
+                }
+                for c in clips
+            ] if request.generate_comparison else None,
         )
     except Exception as error:
         trace.status = "写出失败"

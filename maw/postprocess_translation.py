@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
+from dataclasses import dataclass
 
 from maw.project import normalize_project
 from maw.project_preview import JsonDict
@@ -22,6 +25,19 @@ def _unique_id(base: str, reserved: set[str]) -> str:
         suffix += 1
     reserved.add(identifier)
     return identifier
+
+
+def translation_key(source: JsonDict, translated: JsonDict, target: str) -> bytes:
+    # Use the actual validated inputs, not paths, timestamps or Python equality
+    # (which would treat a vendor field changing from true to 1 as unchanged).
+    data = json.dumps([source, translated, target], separators=(",", ":"))
+    return hashlib.sha256(data.encode("ascii")).digest()
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedTranslation:
+    key: bytes
+    project: JsonDict
 
 
 def attach_translation_project(source_project: JsonDict, translated_project: JsonDict, *, target: str) -> JsonDict:

@@ -20,7 +20,7 @@ from maw.postprocess_io import SubtitleArtifact, read_project, read_srt, write_a
 from maw.postprocess_annotations import ANNOTATION_PROMPT, validate_annotations, write_annotations
 from maw.postprocess_llm import LlmClientError
 from maw.project import normalize_project
-from maw.postprocess_translation import attach_translation_project
+from maw.postprocess_translation import PreparedTranslation, attach_translation_project, translation_key
 from maw.project_preview import JsonDict, JsonValue
 from maw.text_conversion import TextConversion, apply_text_conversion
 from maw.speaker_identity import can_merge_speaker_segments
@@ -70,6 +70,7 @@ class LlmPostprocessRequest:
     generate_comparison: bool = False
     max_chars: int = 0
     skip_target_language: bool = True
+    reuse_translation_track: bool = False
 
 
 class PostprocessStepError(RuntimeError):
@@ -517,13 +518,14 @@ def _run_llm_postprocess(
     if "markers" in (translation_snapshot or {}):
         processed["markers"] = copy.deepcopy(translation_snapshot["markers"])
     srt_project = None
+    prepared = None
     if translation_snapshot is not None and not output_operation.endswith(f"-{BACKFILL_ARTIFACT_MARKER}"):
         # MOSP is the editable source; only SRT receives translated/stacked text.
         srt_project = processed
-        processed = attach_translation_project(
-            project, translation_snapshot,
-            target="zh" if request.operation == "translate_zh" else "en",
-        )
+        target = "zh" if request.operation == "translate_zh" else "en"
+        processed = attach_translation_project(project, translation_snapshot, target=target)
+        if request.reuse_translation_track:
+            prepared = PreparedTranslation(translation_key(project, translation_snapshot, target), processed)
         warnings = (*warnings, "MOSP 保留原文主字幕、字词时间码和可编辑的译文副字幕。")
     _raise_if_cancelled(is_cancelled)
     _notify_status(on_status, "toolbox_status_writing")
@@ -545,7 +547,7 @@ def _run_llm_postprocess(
         bilingual_line_order=request.bilingual_line_order,
         srt_project=srt_project,
     )
-    return replace(artifact, translation_project=translation_snapshot)
+    return replace(artifact, translation_project=translation_snapshot, prepared_translation=prepared)
 
 
 def _raise_if_cancelled(is_cancelled: Callable[[], bool] | None) -> None:
