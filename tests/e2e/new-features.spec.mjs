@@ -1651,7 +1651,9 @@ test('Launcher browses only its own cards and retains its automatic preference',
   await expect(dialog(page)).toBeHidden();
   await expect(page.locator('#navToolbox')).toBeFocused();
   await expect(page.locator('#pageToolbox')).toBeHidden();
-  await expect(coach(page)).toContainText('After you process subtitles');
+  await expect(coach(page)).toContainText('Transcript compare');
+  await expect(coach(page)).toContainText('Timestamp compare');
+  await expect(coach(page)).toContainText('Comparison tools in Toolbox');
   await coach(page).getByRole('button', { name: 'Got it' }).click();
   await expect(coach(page)).toBeHidden();
 });

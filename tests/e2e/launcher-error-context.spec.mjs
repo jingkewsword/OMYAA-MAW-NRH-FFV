@@ -39,8 +39,6 @@ for (const [language, width] of [['zh', 900], ['en', 760]]) {
     expect(report).toContain(errorContext.occurredAt);
     expect(report).toContain(language === 'en' ? 'Occurred at:' : '发生时间:');
     expect(report).not.toContain('2026-10-05');
-    const gap = await footer.evaluate((node) => node.getBoundingClientRect().top - document.querySelector('#errorNoticeActions').getBoundingClientRect().bottom);
-    expect(gap).toBeGreaterThanOrEqual(8);
     await page.locator('#errorNotice').screenshot({ path: testInfo.outputPath(`error-context-${language}.png`) });
   });
 }

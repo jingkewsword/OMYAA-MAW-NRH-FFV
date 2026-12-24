@@ -438,11 +438,12 @@ test("old automatic cleanup plans restore their provider without new task memory
 });
 
 test("cleanup restoration keeps current task memory and falls back to a visible provider", () => {
-  for (const remembered of [{ cleanup: "deepseek" }, { cleanup: "custom2" }]) {
-    const ui = providerOwnershipHarness({ remembered });
+  for (const [saved, expected] of [["deepseek", "deepseek"], ["custom2", "custom"]]) {
+    const ui = providerOwnershipHarness({ remembered: { cleanup: saved } });
+    ui.element("postprocessProvider").value = "custom";
     ui.context.applyAutoPostprocessPlan({ steps: [{ id: "match", aiCleanup: true, providerId: "qwen" }] });
-    assert.equal(ui.context.stepProviderId("cleanup"), "deepseek");
-    assert.equal(ui.context.stepProviderId("cleanup"), "deepseek");
+    assert.equal(ui.context.stepProviderId("cleanup"), expected);
+    assert.equal(ui.context.autoPlanFromControls().steps.find(step => step.id === "cleanup").providerId, expected);
   }
 });
 
