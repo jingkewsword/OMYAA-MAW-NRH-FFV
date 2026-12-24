@@ -94,7 +94,7 @@ test('server backup posts a snapshot without export formatting or a save checkpo
   cue.text = 'changed';
   c.MaweJsonRepair.buildJson = () => assert.fail('backup must not format file JSON');
   c.MaweState = { ...c.MaweState, projectFingerprint: () => assert.fail('backup has no receipt'),
-    projectCheckpoint: () => assert.fail('backup has no checkpoint') };
+    prepareSavedSegments: () => assert.fail('backup has no checkpoint') };
   let posted;
   c.MaweHost.server.fetch = async (_url, options) => {
     posted = JSON.parse(options.body);
@@ -218,6 +218,9 @@ for (const destination of ['server', 'handle', 'save-as']) {
     const handle = { name: 'view.mosp' };
     let written;
     c.MaweBoot.DATA.timed_text_edit_view = 'single';
+    const cue = projectModel.getMainTrack(c.MaweBoot.DATA).segments[0];
+    cue.text = 'sent';
+    assert.equal(c.MaweState.savedCueTextDiffers(0), true);
     c.MaweHost.server.fetch = (_url, options) => {
       written = JSON.parse(options.body).project;
       started.resolve();
@@ -232,10 +235,16 @@ for (const destination of ['server', 'handle', 'save-as']) {
     if (destination === 'handle') c.MaweServerSave.projectFileHandle = handle;
     const saving = destination === 'save-as' ? c.MaweProjectSave.saveProjectAsToFile() : c.MaweProjectSave.saveCurrentProject();
     await started.promise;
+    cue.text = 'later';
     c.MaweBoot.DATA.timed_text_edit_view = 'rows';
     completion.resolve(ok('view.mosp'));
     await saving;
     assert.equal(written.timed_text_edit_view, 'single');
+    assert.equal(projectModel.getMainTrack(written).segments[0].text, 'sent');
+    const differs = () => c.MaweState.savedCueTextDiffers(0, { cachedOnly: true });
+    assert.equal(differs(), true, 'the warm index already reflects the write');
+    cue.text = 'sent';
+    assert.equal(differs(), false);
     assert.equal(c.MaweState.hasProjectChanges(), true);
     c.MaweBoot.DATA.timed_text_edit_view = 'single';
     assert.equal(c.MaweState.hasProjectChanges(), false);

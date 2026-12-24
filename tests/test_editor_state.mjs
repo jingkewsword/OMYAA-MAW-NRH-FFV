@@ -100,6 +100,44 @@ test('the main text evidence stays unavailable until a valid new checkpoint is e
   assert.equal(state.savedCueTextDiffers(0), true);
 });
 
+test('save acknowledgement updates track-specific text and discards stale structure', () => {
+  const project = runtimeProject([{ id: 'same', text: 'main' }], {
+    extensions: [{ id: 'en', segments: [{ id: 'same', text: 'en' }, { id: 'two', text: 'two' }] }],
+    overlay: { segments: [{ id: 'same', text: 'overlay' }] },
+  });
+  const state = loadState(project);
+  state.establishProjectCheckpoint();
+  const cached = (trackId, index = 0) => state.savedCueTextDiffers({ trackId, index }, { cachedOnly: true });
+  const [main, overlay, en] = project.tracks.map(t => t.segments);
+  const before = state.projectCheckpoint();
+  en[0].text = 'sent';
+  overlay[0].text = '';
+  assert.equal(state.savedCueTextDiffers({ trackId: 'en', index: 0 }), true);
+  const confirm = state.prepareSavedSegments();
+  assert.equal(cached('en'), true, 'a failed or pending write cannot replace the baseline');
+  const sent = state.projectCheckpoint();
+  overlay[0].text = 'later';
+  confirm();
+  assert.equal(cached('main'), false);
+  assert.equal(cached('en'), false);
+  assert.equal(cached('overlay'), true);
+  state.publishSegmentsChange({ track_id: 'overlay', segment_id: 'same' });
+  assert.equal(state.changes.projectImportDirty, true);
+  overlay[0].text = '';
+  assert.equal(state.projectCheckpoint(), sent);
+  assert.equal(state.hasProjectChanges(), false);
+  main[0].text = 'later';
+  assert.equal(cached('main'), true);
+  main[0].text = 'main';
+  en.reverse();
+  state.prepareSavedSegments()();
+  en[0].text = 'after reorder';
+  assert.equal(cached('en'), false, 'changed order discards the old index');
+  assert.equal(state.savedCueTextDiffers({ trackId: 'en', index: 0 }), true);
+  state.noteSavedSegments(before);
+  assert.equal(state.hasProjectChanges(), true);
+});
+
 test('only the current project load can release saving, and replacement cancels registered media work', () => {
   const state = loadState();
   let cancelled = 0;

@@ -379,7 +379,7 @@ function indicatorFixture() {
     MaweHistory: {}, MaweAppearance: {},
     MaweCoreState: {container: {querySelectorAll: () => []}},
     MaweState: {
-      projectCheckpoint: (value = project) => JSON.stringify(projectModel.snapshotProjectContent(value)),
+      prepareSavedSegments: () => () => {},
       projectEpoch: 0,
       noteSavedSegments() {},
       markSaved() {},

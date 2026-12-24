@@ -78,12 +78,13 @@ return MaweCommands.run(extension ? '编辑副字幕' : '编辑文本', () => {
 });
 }
 
-/** @param {{silent?: boolean, contentFingerprint?: string, epoch?: number}} [options] */
+/** @param {{silent?: boolean, confirmSave?: () => void, epoch?: number}} [options] */
 function markProjectSaved(filename, backupName, options = {}) {
-const { silent = false, contentFingerprint, epoch = MaweState.projectEpoch } = options;
+const { silent = false, confirmSave, epoch = MaweState.projectEpoch } = options;
 // A success acknowledges exactly the bytes sent, never later edits or another project.
 if (epoch !== MaweState.projectEpoch) return false;
-MaweState.noteSavedSegments(contentFingerprint);
+if (confirmSave) confirmSave();
+else MaweState.noteSavedSegments();
 MaweState.markSaved();
 MaweBoot.PROJECT_NAME = filename.replace(/\.(json|mosp)$/i, '');
 MaweBoot.FILENAME_BASE = MaweBoot.PROJECT_NAME;
@@ -171,8 +172,8 @@ mediaEl.onclick = target ? copyMediaName : null;
 /** @type {EditedCueHint | undefined} */
 let cueHintForPoll;
 
-/** @param {EditedCueHint} [editedCue] */
-function updateProjectDirtyIndicator(editedCue, cachedOnly = false) {
+/** @param {EditedCueHint} [editedCue] @param {boolean} [checked] */
+function updateProjectDirtyIndicator(editedCue, cachedOnly = false, checked = undefined) {
 const jsonEl = document.getElementById('json-name');
 if (!jsonEl || jsonEl.classList.contains('empty')) {
   cueHintForPoll = undefined;
@@ -185,7 +186,9 @@ const changedText = hint !== undefined && MaweState.savedCueTextDiffers(hint, {
   cachedOnly: cachedOnly || editedCue === undefined,
 });
 cueHintForPoll = changedText ? hint : undefined;
-const dirty = changedText || Boolean(MaweServerSave?.hasUnsavedProjectChanges?.());
+const dirty = changedText || (checked === undefined
+  ? Boolean(MaweServerSave?.hasUnsavedProjectChanges?.())
+  : checked || inlineEditHasUncommittedText());
 if (!dirty) cueHintForPoll = undefined;
 jsonEl.classList.toggle('dirty', dirty);
 if (!String(jsonEl.textContent || '').trim()) return;
@@ -253,7 +256,7 @@ try {
   return false;
 }
 const contentEpoch = MaweState.projectEpoch;
-const contentFingerprint = backupOnly ? undefined : MaweState.projectCheckpoint(project);
+const confirmSave = backupOnly ? undefined : MaweState.prepareSavedSegments(project);
 MaweServerSave.projectSaveInFlight = true;
 try {
 const saveUrl = MaweBoot.SERVER_CONFIG.saveUrl;
@@ -274,7 +277,7 @@ const saveUrl = MaweBoot.SERVER_CONFIG.saveUrl;
         throw new Error(result.error || `服务器返回 ${response.status}`);
       }
       if (!current()) return false;
-      if (!backupOnly) markProjectSaved(result.filename, result.backup, { silent, contentFingerprint, epoch: contentEpoch });
+      if (!backupOnly) markProjectSaved(result.filename, result.backup, { silent, confirmSave, epoch: contentEpoch });
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -315,13 +318,13 @@ if (projectJson === null) return false;
 const contentEpoch = MaweState.projectEpoch;
 // The export copy may use an absolute media reference for its new directory.
 // Acknowledge the equivalent runtime snapshot, captured before the async write.
-const contentFingerprint = MaweState.projectCheckpoint();
+const confirmSave = MaweState.prepareSavedSegments();
 MaweServerSave.projectSaveInFlight = true;
 try {
 const handle = MaweServerSave.projectFileHandle;
 await MaweHost.files.writeBlob(handle, () => new Blob([projectJson], { type: 'application/json;charset=utf-8' }));
 if (!current() || handle !== MaweServerSave.projectFileHandle) return false;
-return markProjectSaved(handle.name, null, { silent, contentFingerprint, epoch: contentEpoch });
+return markProjectSaved(handle.name, null, { silent, confirmSave, epoch: contentEpoch });
     } catch (error) {
       if (!current()) return false;
       MaweHint.flashHint(`保存失败：${error?.message || error}`, 'warning', { error });
@@ -420,20 +423,20 @@ return markProjectSaved(handle.name, null, { silent, contentFingerprint, epoch: 
           return false;
         }
       }
-      let contentFingerprint;
+      let confirmSave;
       await MaweHost.files.writeBlob(handle, () => {
         if (!current()) throw new DOMException('工程已切换', 'AbortError');
         // A new gesture can start while the picker or writable stream is pending.
         prepareWaveformDragForSave(false);
         flushInlineEditsForSave();
         const projectJson = MaweJsonRepair.buildJson({ forFileExport: true });
-        contentFingerprint = MaweState.projectCheckpoint();
+        confirmSave = MaweState.prepareSavedSegments();
         return new Blob([projectJson], { type: 'application/json;charset=utf-8' });
       });
       if (!current()) return false;
       MaweServerSave.projectFileHandle = handle;
       MaweServerSave.requiresMigrationSaveAs = false;
-      markProjectSaved(handle.name, null, { contentFingerprint, epoch: contentEpoch });
+      markProjectSaved(handle.name, null, { confirmSave, epoch: contentEpoch });
       MaweServerSave.configureServerSaveControls();
       MaweServerSave.scheduleAutoSave();
       return true;
@@ -492,8 +495,11 @@ return markProjectSaved(handle.name, null, { silent, contentFingerprint, epoch: 
   // 仅浏览器页面环境启动（vm 单测环境无定时器/document 事件全局，恢复/保存
   // 流程测试不依赖；编辑器页面常驻，无需清除）。
   if (typeof window !== 'undefined' && typeof MaweState?.onProjectDirtyChange === 'function') {
-    MaweState.onProjectDirtyChange(() => {
-      if (!batchingDirtyIndicator) updateProjectDirtyIndicator();
+    MaweState.onProjectDirtyChange((epoch, checked) => {
+      if (batchingDirtyIndicator) return;
+      if (checked && epoch === MaweState.getProjectDirtyEpoch()) {
+        updateProjectDirtyIndicator(checked.hint, true, checked.changed);
+      } else updateProjectDirtyIndicator();
     });
   }
   if (typeof window !== 'undefined' && typeof window.setInterval === 'function'

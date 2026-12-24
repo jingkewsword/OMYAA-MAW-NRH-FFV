@@ -233,12 +233,14 @@ interface MaweStateApi {
   restoreSessionHighlights(): void;
   segmentsFingerprint(): string;
   noteSavedSegments(fingerprint?: string): void;
+  prepareSavedSegments(value?: any): () => void;
+  publishSegmentsChange(panel?: CueRef | null, position?: number): void;
   savedCueTextDiffers(hint: number | { trackId: string; index: number }, options?: { cachedOnly?: boolean }): boolean;
   markSaved(): void;
   reconcileSegmentsDirty(): void;
   markProjectDirty(): void;
   getProjectDirtyEpoch(): number;
-  onProjectDirtyChange(listener: (epoch: number) => void): () => void;
+  onProjectDirtyChange(listener: (epoch: number, checked?: { changed: boolean; hint?: { trackId: string; index: number } }) => void): () => void;
 }
 
 interface ViewInvalidation {

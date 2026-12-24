@@ -97,8 +97,7 @@ test('panel history restores only edited text and labels and promotes timing edi
   const project = runtimeProject([cue, { id: 'two', text: '乙' }]);
   const context = vm.createContext({
     AsrEditorUtils: { ...projectModel, ...createHistory(createData({})), refreshSubtitleGroupViews() {} },
-    MaweBoot: { DATA: project }, MaweState: { project, changes: {}, selection: { snapshot: () => ({}) },
-      markProjectDirty() {}, reconcileSegmentsDirty() {} },
+    window: {}, MaweBoot: { DATA: project },
     MaweCuePanelState: { currentCuePanelKind: 'main', currentCuePanelIdx: 0, resetCuePanelEditState() {} },
     MaweCueListAnchor: { rememberCueListMutation() {}, captureCueListRenderAnchor() {} },
     document: { getElementById: () => null }, MaweWordTiming: { clearSelection() {} },
@@ -106,6 +105,16 @@ test('panel history restores only edited text and labels and promotes timing edi
     MaweCoreState: {}, MaweAssCuePosition: null, MaweAssManagerWiring: null,
     MaweViewUpdates: { invalidate() {} }, MaweHint: { flashHint() {} }, renderAll() {},
   });
+  const stateSource = readFileSync(new URL('../web/editor/state/editor-state.js', import.meta.url), 'utf8');
+  const state = context.MaweState = moduleExports(stateSource, 'state: createEditorState(MaweBoot.DATA)', context).state;
+  let projections = 0, dirty;
+  state.setSnapshotReader(() => { projections++; return project; });
+  state.establishProjectCheckpoint();
+  const indicator = { classList: { contains: () => false, toggle: (_, value) => { dirty = value; } } };
+  context.document.getElementById = id => id === 'json-name' ? indicator : null;
+  context.MaweServerSave = { hasUnsavedProjectChanges: () => state.hasProjectChanges() };
+  const saveSource = readFileSync(new URL('../web/editor/io/editor-project-save.js', import.meta.url), 'utf8');
+  moduleExports(saveSource, 'save: (initMaweProjectSave(), MaweProjectSave)', context);
   const source = readFileSync(new URL('../web/editor/state/editor-history.js', import.meta.url), 'utf8');
   const history = context.MaweHistory = moduleExports(source,
     'history: (initMaweHistory(), MaweHistory)', context).history;
@@ -115,6 +124,22 @@ test('panel history restores only edited text and labels and promotes timing edi
   cue.text = cue.items[0].text = '丙';
   assert.equal(edit.commit(), true);
   assert.equal(history.editorHistory.peekUndo().kind, 'panelText');
+  assert.equal(state.savedCueTextDiffers(0), true);
+  state.prepareSavedSegments()();
+  state.markSaved();
+  const written = state.projectCheckpoint();
+  projections = 0;
+  history.performUndo();
+  assert.equal(projections, 0, 'undo differs from saved text, including indicator refresh');
+  assert.equal(dirty, true);
+  assert.equal(state.changes.projectImportDirty, true);
+  assert.equal(cue.text, '甲');
+  assert.equal(cue.items[0].text, '甲');
+  history.performRedo();
+  assert.equal(projections, 1, 'verify a clean return only once');
+  assert.equal(dirty, false);
+  assert.equal(state.changes.projectImportDirty, false);
+  assert.equal(state.projectCheckpoint(), written);
   // Switching from 30 to 60 fps is not a history command.
   cue.items[0].end_frame = 30;
   cue.vendor = { keep: 1 };
@@ -132,6 +157,8 @@ test('panel history restores only edited text and labels and promotes timing edi
   assert.equal(cue.text, '丙');
   assert.equal(cue.items[0].text, '丙');
   assert.equal(cue.items[0].end_frame, 30);
+  assert.equal(dirty, true, 'identical text must not hide changes outside history');
+  assert.equal(state.changes.projectImportDirty, true);
   const timed = begin();
   cue.text = '丁';
   timed.expandPanelText();

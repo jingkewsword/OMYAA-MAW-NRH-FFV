@@ -170,9 +170,12 @@ export function createEditorState(project) {
   let projectDirtyEpoch = 0;
   const projectDirtyListeners = new Set();
   function markProjectDirty() {
-    projectDirtyEpoch += 1;
+    notifyProjectDirty();
+  }
+  function notifyProjectDirty(checked = undefined) {
+    const epoch = ++projectDirtyEpoch;
     for (const listener of [...projectDirtyListeners]) {
-      try { listener(projectDirtyEpoch); } catch (error) { window.console?.error?.('editor-state: project dirty listener failed', error); }
+      try { listener(epoch, checked); } catch (error) { window.console?.error?.('editor-state: project dirty listener failed', error); }
     }
   }
   function getProjectDirtyEpoch() { return projectDirtyEpoch; }
@@ -293,6 +296,40 @@ export function createEditorState(project) {
     for (const applyDefaults of projectStyleDefaults) defaultsAdded = applyDefaults(snapshot) || defaultsAdded;
     if (defaultsAdded) savedProjectWithStyleDefaults = projectCheckpoint(snapshot);
   }
+  // Compare IDs in insertion order so duplicate, removed or reordered cues
+  // cannot leave stale entries. Only retain changed strings across the write.
+  function cueTextDelta(index, tracks) {
+    if (!index || !Array.isArray(tracks) || index.size !== tracks.length) return null;
+    const trackIds = index.keys();
+    const updates = [];
+    for (const track of tracks) {
+      if (!track || trackIds.next().value !== track.id) return null;
+      const saved = index.get(track.id);
+      if (saved.role !== track.role || !Array.isArray(track.segments)
+          || saved.texts.size !== track.segments.length) return null;
+      const ids = saved.texts.keys();
+      for (const cue of track.segments) {
+        if (!cue || ids.next().value !== cue.id || typeof cue.text !== 'string') return null;
+        if (saved.texts.get(cue.id) !== cue.text) updates.push([saved.texts, cue.id, cue.text]);
+      }
+    }
+    return updates;
+  }
+  // Capture before awaiting I/O. The caller only confirms successful writes
+  // to the same project. A replaced index always falls back to lazy rebuilding.
+  function prepareSavedSegments(value = snapshotReader()) {
+    const fields = persistenceFields(value);
+    const fingerprint = JSON.stringify(fields);
+    const index = savedCueTexts;
+    const updates = cueTextDelta(index, fields.tracks);
+    return () => {
+      const reuse = index === savedCueTexts && updates;
+      noteSavedSegments(fingerprint);
+      if (!reuse) return;
+      for (const [texts, id, text] of reuse) texts.set(id, text);
+      savedCueTexts = index;
+    };
+  }
   function indexSavedCueTexts() {
     let snapshot;
     try { snapshot = JSON.parse(savedProject); } catch { return null; }
@@ -380,6 +417,18 @@ export function createEditorState(project) {
   function reconcileSegmentsDirty() {
     changes.projectImportDirty = hasProjectChanges();
   }
+  // Publish one result after restoration. A matching label cannot rule out
+  // untracked timing, metadata or other changes outside the undo stack.
+  function publishSegmentsChange(panel, position = -1) {
+    const track = panel && findTrack(panel.track_id);
+    const index = track && track.segments[position]?.id === panel.segment_id
+      ? position : track?.segments?.findIndex(cue => cue.id === panel.segment_id) ?? -1;
+    const hint = index >= 0 ? { trackId: track.id, index } : undefined;
+    const differs = hint && savedCueTextDiffers(hint, { cachedOnly: true });
+    const changed = differs || hasProjectChanges();
+    changesFlags.projectImportDirty = changed;
+    notifyProjectDirty({ changed, hint: differs ? hint : undefined });
+  }
   function hasProjectChanges(pendingText = false) {
     if (pendingText || importNeedsSave) return true;
     const current = projectCheckpoint();
@@ -427,7 +476,7 @@ export function createEditorState(project) {
     includeProjectStyleDefaults,
     rememberSessionHighlights, restoreSessionHighlights, get projectEpoch() { return projectEpoch; },
     // Kept as narrow compatibility aliases for existing command/history callers.
-    segmentsFingerprint: projectFingerprint, noteSavedSegments, savedCueTextDiffers, markSaved, reconcileSegmentsDirty,
+    segmentsFingerprint: projectFingerprint, noteSavedSegments, prepareSavedSegments, savedCueTextDiffers, markSaved, reconcileSegmentsDirty, publishSegmentsChange,
     beginProjectLoad, finishProjectLoad, observeProjectLoad, waitForProjectLoad,
     get projectLoadGeneration() { return projectLoadGeneration; },
     get projectLoadPending() { return projectLoadPending; },

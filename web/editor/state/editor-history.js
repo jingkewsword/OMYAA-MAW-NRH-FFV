@@ -260,7 +260,7 @@ export function initMaweHistory() {
 }
 
 
-  function applyHistoryRecord(record) {
+  function applyHistoryRecord(record, fromStack = false) {
   MaweWordTiming.clearSelection();
   if (record.kind === 'audio_processing') {
     MaweAudioProcessing.change(record.audioProcessing, { recordHistory: false });
@@ -305,7 +305,7 @@ export function initMaweHistory() {
       applyPanelFields(target.cue, record.fields);
       if (highlighted) target.cue._dirty = true;
       MaweCuePanelState.resetCuePanelEditState({ discard: true });
-      MaweState.reconcileSegmentsDirty();
+      if (!fromStack) MaweState.reconcileSegmentsDirty();
       MawePlaybackLoop.lastActive = -1;
       renderAll({ panelTextOnly: true, cueListAnchor: anchor });
       MaweViewUpdates.invalidate({ preview: 'update' });
@@ -325,10 +325,11 @@ export function initMaweHistory() {
   MaweAssManagerWiring?.reapplyFollowedCueStyles?.();
   if (record.fontPreview) applyPreviewState(record.fontPreview);
   MaweState.restoreSessionHighlights();
-  if (record.projectChanges) Object.assign(MaweState.changes, record.projectChanges);
+  // Stack restoration recomputes projectImportDirty against the current save.
+  if (!fromStack && record.projectChanges) Object.assign(MaweState.changes, record.projectChanges);
   MaweMultiSubtitleCore.normalizeMultiSubtitleState();
   MaweState.restoreSessionHighlights();
-  MaweState.reconcileSegmentsDirty();
+  if (!fromStack) MaweState.reconcileSegmentsDirty();
   // 历史恢复会改变下标身份；丢弃旧面板绑定，避免 clearSelection() 把旧面板
   // 内容提交到恢复后占据同一下标的另一条字幕，并因此生成新历史、清空 redo。
   MaweCuePanelState.currentCuePanelIdx = -1;
@@ -367,6 +368,13 @@ export function initMaweHistory() {
   }
 
 
+  function restoreStackRecord(record) {
+    const segments = record.kind === 'segments' || record.kind === 'panelText';
+    applyHistoryRecord(record, true);
+    if (segments) MaweState.publishSegmentsChange(record.view?.panel, record.index);
+    else MaweState.markProjectDirty();
+  }
+
   function performUndo() {
     if (cancelActiveTimelineGesture()) { updateUndoRedoButtons(); return; }
     const top = editorHistory.peekUndo();
@@ -380,9 +388,7 @@ export function initMaweHistory() {
     if (!current && top.kind === 'panelText') { MaweHint.flashHint('字幕已变化，无法撤销这次编辑', 'warning'); return; }
     const record = editorHistory.popUndo(current);
     if (!record) return;
-    applyHistoryRecord(record);
-    // 撤销可能变脏也可能变清洁，两种方向都立即刷新指示器（事件回调整体重算）。
-    MaweState.markProjectDirty();
+    restoreStackRecord(record);
     MaweHint.flashHint(`已撤销：${record.label}（剩 ${editorHistory.undoLength()} 步）`, 'success', { passive: true });
     updateUndoRedoButtons();
   }
@@ -401,9 +407,7 @@ export function initMaweHistory() {
     if (!current && top.kind === 'panelText') { MaweHint.flashHint('字幕已变化，无法重做这次编辑', 'warning'); return; }
     const record = editorHistory.popRedo(current);
     if (!record) return;
-    applyHistoryRecord(record);
-    // 与撤销一致：重做两个方向都立即刷新指示器。
-    MaweState.markProjectDirty();
+    restoreStackRecord(record);
     MaweHint.flashHint(`已重做：${record.label}（剩 ${editorHistory.redoLength()} 步）`, 'success', { passive: true });
     updateUndoRedoButtons();
   }
