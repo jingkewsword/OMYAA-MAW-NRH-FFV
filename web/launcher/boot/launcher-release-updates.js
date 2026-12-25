@@ -21,6 +21,19 @@ window.addEventListener('mawlauncherready', () => {
   const install = $('launcherInstallUpdate'), installStatus = $('launcherInstallStatus');
   const download = $('launcherUpdateDownload');
   let installer = null, installMessage = '';
+  const mib = bytes => (bytes / 1048576).toFixed(1) + ' MiB';
+  function installerText() {
+    const progress = installer?.progress;
+    if (installer?.cancelling) return t('release_setup_cancelling');
+    if (installMessage !== 'release_setup_downloading') return installMessage ? t(installMessage) : '';
+    if (!progress) return t('release_setup_confirmation');
+    if (progress.phase !== 'transfer') return t('release_setup_' + progress.phase);
+    const { currentBytes, totalBytes, bytesPerSecond } = progress;
+    const rate = Number.isFinite(bytesPerSecond) && bytesPerSecond > 0 ? ' · ' + mib(bytesPerSecond) + '/s' : '';
+    if (!Number.isFinite(currentBytes) || !Number.isFinite(totalBytes) || totalBytes <= 0 || currentBytes < 0 || currentBytes > totalBytes)
+      return t('release_setup_downloading');
+    return `${t('release_setup_transfer')} · ${mib(currentBytes)} / ${mib(totalBytes)} (${Math.floor(100 * currentBytes / totalBytes)}%)${rate}`;
+  }
   function canInstall() {
     const target = config.releaseTarget;
     return native && config.canInstallUpdate === true
@@ -53,7 +66,7 @@ window.addEventListener('mawlauncherready', () => {
       install.disabled = Boolean(installer?.cancelling || checking);
       install.textContent = t(installer ? 'release_setup_cancel' : 'release_setup');
       installStatus.hidden = !eligible || !installMessage;
-      installStatus.textContent = installMessage ? t(installMessage) : '';
+      installStatus.textContent = installerText();
       // In installed mode the manual route is the release page, not a ZIP.
       $('launcherUpdateGithub').hidden = eligible;
       download.classList.toggle('primary', !eligible);
@@ -142,12 +155,13 @@ window.addEventListener('mawlauncherready', () => {
       if (result?.ok) { installer = null; installMessage = ''; }
       else { pending.cancelling = false; installMessage = 'release_setup_failed'; }
     } else {
-      const pending = { version: release.version, cancelling: false };
+      const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+      const pending = { version: release.version, requestId, cancelling: false };
       installer = pending; installMessage = 'release_setup_downloading';
       clearTimeout(timer); render();
       // Only identify the release. Native code selects and authenticates the
       // artifact independently; the webview cannot provide a path or command.
-      const result = await app.callBackend('release_installer', { action: 'download', version: pending.version });
+      const result = await app.callBackend('release_installer', { action: 'download', version: pending.version, requestId: pending.requestId });
       if (installer !== pending || pending.cancelling) return;
       if (result?.ok && result.version === pending.version) installMessage = 'release_setup_ready';
       else {
@@ -158,6 +172,13 @@ window.addEventListener('mawlauncherready', () => {
     }
     render(); schedule();
   }
+  app.onInstallerProgress = event => {
+    if (!installer || installer.cancelling || installMessage !== 'release_setup_downloading'
+        || event.requestId !== installer.requestId || event.version !== installer.version
+        || !['checking', 'connecting', 'transfer', 'verifying', 'publisher'].includes(event.phase)) return;
+    installer.progress = event;
+    render();
+  };
   app.onInstallerInvalidated = () => {
     installer = null; installMessage = 'release_setup_failed';
     render(); schedule();

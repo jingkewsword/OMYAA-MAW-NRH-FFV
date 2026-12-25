@@ -110,6 +110,10 @@ function handleBackendEvents(events) {
 
 function handleBackendEvent(event) {
   onPreparePlanEvent(event);
+  if (event.type === "releaseInstallerProgress") {
+    window.MAWLauncher.onInstallerProgress?.(event);
+    return;
+  }
   if (event.type === "releaseInstallerInvalidated") {
     window.MAWLauncher.onInstallerInvalidated?.();
     return;

@@ -102,6 +102,16 @@ class DownloadTests(unittest.TestCase):
             with self.subTest(field=key), self.assertRaises(ValueError):
                 updates._package(bad, VERSION)
 
+    def test_download_progress_uses_verified_asset_size_and_separate_digest_stage(self):
+        self.transport.get.side_effect = [response(json.dumps(RELEASE).encode()), response()]
+        events = []
+        staged = updates.stage(VERSION, self.cancel, events.append)
+        self.assertEqual([e["phase"] for e in events], ["checking", "connecting", "transfer", "transfer", "verifying"])
+        self.assertEqual(events[2]["currentBytes"], 0)
+        self.assertEqual(events[3]["currentBytes"], len(BODY))
+        self.assertTrue(all(e["totalBytes"] == len(BODY) for e in events if e["phase"] == "transfer"))
+        self.assertTrue(staged.valid())
+
     def test_constrained_redirect_and_stage_recheck(self):
         cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/example"
         self.transport.get.side_effect = [response(json.dumps(RELEASE).encode()), response(status=302, Location=cdn), response()]
@@ -229,6 +239,25 @@ class BridgeTests(unittest.TestCase):
         window = mock.Mock()
         self.controller._expose(window)
         self.ui = {fn.__name__: fn for fn in window.expose.call_args.args}
+
+    def test_progress_is_correlated_and_suppressed_after_cancel(self):
+        request = {**self.request, "requestId": "a" * 32}
+
+        def stage(_version, cancel, progress):
+            progress({"phase": "checking"})
+            self.controller.release_installer({"action": "cancel"})
+            progress({"phase": "transfer", "currentBytes": 10, "totalBytes": 10})
+            self.assertTrue(cancel.is_set())
+            return self.staged
+
+        self.stage.side_effect = stage
+        with mock.patch.object(self.api.pump, "start"), mock.patch.object(self.api, "_emit") as emit:
+            result = self.controller.release_installer(request)
+        self.assertFalse(result["ok"])
+        emit.assert_called_once_with({"type": "releaseInstallerProgress", "version": VERSION,
+                                      "requestId": request["requestId"], "phase": "checking"})
+        self.verify.assert_not_called()
+        self.staged.discard.assert_called_once()
 
     def test_exact_callbacks_not_a_navigable_controller_and_each_checks_origin(self):
         self.assertEqual(set(self.ui), {"release_installer", *bridge._UI_ENDPOINTS})

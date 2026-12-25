@@ -116,7 +116,9 @@ def _chunks(response, limit: int, cancelled: Event, deadline: float):
         yield chunk
 
 
-def _download(session, package: Package, handle, cancelled: Event, deadline: float) -> None:
+def _download(session, package: Package, handle, cancelled: Event, deadline: float, on_progress=None) -> None:
+    emit = on_progress or (lambda _event: None)
+    emit({"phase": "connecting"})
     response = _get(session, package.url)
     if response.status_code in (302, 307):
         with response:
@@ -131,9 +133,22 @@ def _download(session, package: Package, handle, cancelled: Event, deadline: flo
         if response.headers.get("Content-Length") != str(package.size):
             raise ValueError("Unexpected Setup size")
         digest = hashlib.sha256()
+        last_report = time.monotonic()
+        reported = 0
+        emit({"phase": "transfer", "currentBytes": 0, "totalBytes": package.size})
         for chunk in _chunks(response, package.size, cancelled, deadline):
             digest.update(chunk)
             handle.write(chunk)
+            now = time.monotonic()
+            count = handle.tell()
+            elapsed = now - last_report
+            if elapsed >= 0.25 or count == package.size:
+                event = {"phase": "transfer", "currentBytes": count, "totalBytes": package.size}
+                if elapsed >= 0.25:
+                    event["bytesPerSecond"] = (count - reported) / elapsed
+                emit(event)
+                last_report, reported = now, count
+        emit({"phase": "verifying"})
         if handle.tell() != package.size or digest.hexdigest() != package.sha256:
             raise ValueError("Bad Setup digest")
         handle.flush()
@@ -209,11 +224,13 @@ class Staged:
             pass
 
 
-def stage(version: str, cancelled: Event) -> Staged:
+def stage(version: str, cancelled: Event, on_progress=None) -> Staged:
     root = active_root()
     if not root or not newer_stable(version) or os.path.lexists(root / version) or cancelled.is_set():
         raise ValueError("Unavailable installation")
     deadline = time.monotonic() + 600
+    if on_progress:
+        on_progress({"phase": "checking"})
     with requests.Session() as session:
         session.trust_env = False  # No .netrc, proxy credentials or caller-supplied CA paths.
         session.headers.update({"User-Agent": "MAW-Lite-Updater", "Accept-Encoding": "identity"})
@@ -232,7 +249,7 @@ def stage(version: str, cancelled: Event) -> Staged:
             partial = target.with_suffix(".part")
             with partial.open("xb") as handle:
                 staged = replace(staged, identity=_identity(os.fstat(handle.fileno())))
-                _download(session, package, handle, cancelled, deadline)
+                _download(session, package, handle, cancelled, deadline, on_progress)
             if cancelled.is_set() or time.monotonic() >= deadline:
                 raise ValueError("Cancelled download")
             if (staged._directory_ids() != staged.directories or not lite._plain_path(partial)
