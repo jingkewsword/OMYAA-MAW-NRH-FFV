@@ -202,7 +202,17 @@ test('Launcher installer uses explicit version-only gestures, keeps a manual fal
   await expect(manual).toBeEnabled();
   await page.evaluate(() => { window.testUpdateHost.setupError = ''; window.testUpdateHost.setupBlocked = true; });
   await install.click();
-  await expect(status).toContainText('正在下载');
+  await expect(status).toContainText('等待确认');
+  await page.evaluate(() => {
+    const request = window.testUpdateHost.setups.at(-1);
+    window.MAWLauncher.onBackendEvent({ type: 'releaseInstallerProgress', version: request.version,
+      requestId: request.requestId, phase: 'transfer', currentBytes: 25 * 1048576,
+      totalBytes: 100 * 1048576, bytesPerSecond: 5 * 1048576 });
+  });
+  await expect(status).toContainText('25.0 MiB / 100.0 MiB (25%) · 5.0 MiB/s');
+  await page.evaluate(() => window.MAWLauncher.onBackendEvent({ type: 'releaseInstallerProgress',
+    version: '1.13.0', requestId: '0'.repeat(32), phase: 'publisher' }));
+  await expect(status).toContainText('25%');
   await install.click();
   await page.evaluate(() => { window.testUpdateHost.finishSetup(); window.testUpdateHost.setupBlocked = false; });
   await expect(status).toBeHidden();
@@ -230,7 +240,11 @@ test('Launcher installer uses explicit version-only gestures, keeps a manual fal
   await expect(status).toContainText('退出 MAW 时会再次确认');
   await install.click();
   const request = { action: 'download', version: '1.13.0' };
-  expect(await page.evaluate(() => window.testUpdateHost.setups)).toEqual([
+  const setups = await page.evaluate(() => window.testUpdateHost.setups);
+  const ids = setups.filter(item => item.action === 'download').map(item => item.requestId);
+  expect(ids.every(id => /^[0-9a-f]{32}$/.test(id))).toBeTruthy();
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(setups.map(({requestId, ...item}) => item)).toEqual([
     request, request, request, { action: 'cancel' }, request, request, { action: 'cancel' },
   ]);
   await page.keyboard.press('Escape');

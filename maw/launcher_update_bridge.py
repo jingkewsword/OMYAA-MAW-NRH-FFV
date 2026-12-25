@@ -170,12 +170,29 @@ class UpdateBridge:
             if self._closing:
                 return {"ok": False}
             version = payload.get("version")
-            if payload != {"action": "download", "version": version} or not updates.newer_stable(version):
+            request_id = payload.get("requestId")
+            expected = {"action": "download", "version": version}
+            if request_id is not None:
+                if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                    return {"ok": False}
+                expected["requestId"] = request_id
+            if payload != expected or not updates.newer_stable(version):
                 return {"ok": False}
             if self._downloading or self._calls or self._pending:
                 return {"ok": False, "code": "busy"}
             self._downloading = cancel = Event()
         staged = None
+
+        def progress(event):
+            if request_id is None or cancel.is_set():
+                return
+            with self._lock:
+                if self._downloading is not cancel or self._closing or cancel.is_set():
+                    return
+            if self._api._is_trusted_launcher_source():
+                self._api._emit({"type": "releaseInstallerProgress", "version": version,
+                                 "requestId": request_id, **event})
+
         try:
             if not _idle(self._api):
                 return {"ok": False, "code": "busy"}
@@ -183,7 +200,12 @@ class UpdateBridge:
                 return {"ok": False, "code": "cancelled"}
             if cancel.is_set() or not self._api._is_trusted_launcher_source():
                 return {"ok": False}
-            staged = updates.stage(version, cancel)
+            if request_id is not None:
+                self._api.pump.start()
+                staged = updates.stage(version, cancel, progress)
+            else:
+                staged = updates.stage(version, cancel)
+            progress({"phase": "publisher"})
             if cancel.is_set() or not host.verified(staged, self._signer):
                 return {"ok": False}
             if not self._api._is_trusted_launcher_source():
