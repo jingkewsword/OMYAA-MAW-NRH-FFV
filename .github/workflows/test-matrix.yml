@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       head: ${{ steps.resolve.outputs.head }}
+      legacy: ${{ steps.resolve.outputs.legacy }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -30,9 +31,67 @@ jobs:
         run: |
           test -f scripts/browser_results.py
           test -f scripts/test_policy.py
+          if test -f scripts/ci_full_plan.py && ! test -f scripts/local_test_impact.py; then
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+          fi
           head=$(git rev-parse HEAD)
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "待测提交 [${head:0:9}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$head)" >> "$GITHUB_STEP_SUMMARY"
+
+  legacy-macos:
+    # These three 1.x cases need a real macOS host. Neither full runner can exercise them.
+    needs: resolve
+    if: needs.resolve.outputs.legacy == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.head }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.4'
+          enable-cache: true
+      - name: Prepare macOS checks
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          if ! test -x /opt/homebrew/bin/ffprobe; then brew install ffmpeg; fi
+          /opt/homebrew/bin/ffprobe -version
+          uv sync --frozen --group test
+      - name: Check Homebrew discovery, macOS font assets and directory ACLs
+        env:
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+        run: |
+          python scripts/run_check.py --timeout 300 -- uv run --no-sync python scripts/run_tests.py \
+            --required --report .artifacts/inspection/python.json --github-summary \
+            test_alignment_ffmpeg_worker.AlignmentFfmpegWorkerTests.test_partial_configuration_preserves_bundled_probe_before_homebrew \
+            test_ass_fonts.FontRootsTests.test_darwin_roots_include_mobile_asset_font_directories \
+            test_burn_video_export.BurnVideoJobHttpTests.test_burn_job_rejects_an_acl_that_allows_replacing_work_directories
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          out = Path(".artifacts/inspection")
+          report = json.loads((out / "python.json").read_text(encoding="utf-8"))
+          if report["run"] != 3 or len(set(report["selected_ids"])) != 3 or report["skips"] or report["exit_code"]:
+              raise SystemExit("Expected three distinct passing macOS tests")
+          (out / "head.txt").write_text(os.environ["EXPECTED_HEAD"], encoding="utf-8")
+          PY
+      - name: Save macOS evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: inspection-macos-legacy
+          path: .artifacts/inspection/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   inspect:
     needs: resolve
@@ -117,7 +176,7 @@ jobs:
           retention-days: 7
 
   verify:
-    needs: [resolve, inspect]
+    needs: [resolve, inspect, legacy-macos]
     if: always() && needs.resolve.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -137,3 +196,11 @@ jobs:
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
           INSPECTION_RESULT: ${{ needs.inspect.result }}
         run: python .github/inspection/run.py verify
+      - name: Require the 1.x macOS supplement
+        if: always() && needs.resolve.outputs.legacy == 'true'
+        env:
+          MAC_RESULT: ${{ needs.legacy-macos.result }}
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+        run: |
+          test "$MAC_RESULT" = success
+          test "$(cat evidence/inspection-macos-legacy/head.txt)" = "$EXPECTED_HEAD"
