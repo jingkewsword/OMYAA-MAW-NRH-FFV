@@ -1163,9 +1163,8 @@ def project_cleanup_retained_segments(
             scopes_by_segment.setdefault(scope["segment_id"], []).append(gap)
     if not scopes_by_segment:
         return list(segments)
-    effective = [gap for gap in _gap_ranges_from_provenance(provenance) if gap["removed"] is not False]
-    def covered(item: Mapping[str, object], ranges: Sequence[Mapping[str, object]]) -> bool:
-        return any(int(gap["start"]) <= int(item["start"]) and int(item["end"]) <= int(gap["end"]) for gap in ranges)
+    from maw.postprocess_ai_cleanup_items import gap_coverage
+    covered = gap_coverage([gap for gap in _gap_ranges_from_provenance(provenance) if gap["removed"] is not False])
     result: list[object] = []
     for segment in segments:
         items = reliable_cleanup_items(segment) if isinstance(segment, Mapping) else []
@@ -1180,7 +1179,7 @@ def project_cleanup_retained_segments(
             selected = items[first:last]
             if last > len(items) or not selected or selected[0]["start"] != gap["start"] or selected[-1]["end"] != gap["end"] or "".join(str(item["text"]) for item in selected) != scope["text"]:
                 continue
-            hidden.update(index for index in range(first, last) if covered(items[index], effective))
+            hidden.update(index for index in range(first, last) if covered(items[index]["start"], items[index]["end"]))
         kept = [item for index, item in enumerate(items) if index not in hidden]
         if not items or len(kept) == len(items) or segment.get("disabled") is True:
             result.append(segment)
