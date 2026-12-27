@@ -30,6 +30,7 @@ jobs:
     outputs:
       head: ${{ steps.resolve.outputs.head }}
       legacy: ${{ steps.resolve.outputs.legacy }}
+      native_probe: ${{ steps.resolve.outputs.native_probe }}
       full: ${{ steps.resolve.outputs.full }}
     steps:
       - uses: actions/checkout@v5
@@ -44,6 +45,10 @@ jobs:
           test -f scripts/test_policy.py
           if test -f scripts/ci_full_plan.py && ! test -f scripts/local_test_impact.py; then
             echo "legacy=true" >> "$GITHUB_OUTPUT"
+            # Older 1.x tests require the real Apple Silicon Homebrew path.
+            if grep -Fq '/opt/homebrew/bin/ffprobe' tests/test_alignment_ffmpeg_worker.py; then
+              echo "native_probe=true" >> "$GITHUB_OUTPUT"
+            fi
           elif test "$SCOPE" != full; then
             echo "::error::The macOS supplement is only available for 1.x targets."
             exit 1
@@ -58,10 +63,13 @@ jobs:
           echo "待测提交 [${head:0:9}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$head)" >> "$GITHUB_STEP_SUMMARY"
 
   legacy-macos:
-    # These three 1.x cases need a real macOS host. Neither full runner can exercise them.
+    # Two 1.x checks need macOS. The third only needs a native probe on older revisions.
     needs: resolve
     if: needs.resolve.outputs.legacy == 'true'
-    runs-on: ${{ inputs.scope == 'legacy-macos-intel' && 'macos-26-intel' || 'macos-26' }}
+    runs-on: >-
+      ${{ (inputs.scope == 'legacy-macos-arm64' ||
+           (needs.resolve.outputs.native_probe == 'true' && inputs.scope != 'legacy-macos-intel'))
+          && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -78,15 +86,17 @@ jobs:
       - name: Prepare macOS checks
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
+          NATIVE_PROBE: ${{ needs.resolve.outputs.native_probe }}
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          if test "$RUNNER_ARCH" = ARM64; then
+          echo "1.x macOS · $RUNNER_ARCH · $EXPECTED_HEAD" >> "$GITHUB_STEP_SUMMARY"
+          if test "$RUNNER_ARCH" = ARM64 && test "$NATIVE_PROBE" = true; then
             if ! test -x /opt/homebrew/bin/ffprobe; then brew install ffmpeg; fi
             /opt/homebrew/bin/ffprobe -version
           fi
           uv sync --frozen --group test
-      - name: Check Homebrew discovery, macOS font assets and directory ACLs
+      - name: Check FFprobe precedence, macOS font assets and directory ACLs
         env:
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
         run: |
