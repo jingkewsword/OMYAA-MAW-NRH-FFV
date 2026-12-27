@@ -64,6 +64,42 @@ function bilingualProject(count) {
   return sample;
 }
 
+test('secondary panel input starts a new edit after saving without losing focus', async ({ page }) => {
+  const file = join(directory, 'secondary-typing.mosp');
+  const sample = bilingualProject(4);
+  writeFileSync(file, JSON.stringify(sample));
+  const bound = await startServer(file, null, await findFreePort());
+  try {
+    await disableOnboarding(page);
+    await page.goto(bound.url);
+    const text = page.locator('.multi-dual-cue .extension .text').nth(1);
+    await expect(text).toBeVisible();
+    await page.evaluate(() => MaweSettings.updateEditorSettings({ autoSaveProject: false, cueEditorCancelOnEscape: true }));
+    await text.click();
+    const panel = page.locator('#cue-panel-text');
+    const filename = page.locator('#json-name');
+    await expect(panel).toHaveValue(sample.tracks[1].segments[1].text);
+    await panel.fill('translation');
+    await panel.pressSequentially(' one');
+    await expect(filename).toHaveClass(/\bdirty\b/);
+    await panel.press('Control+s');
+    await expect(filename).not.toHaveClass(/\bdirty\b/);
+    await expect(panel).toBeFocused();
+    await panel.pressSequentially(' more');
+    await expect(filename).toHaveClass(/\bdirty\b/);
+    await expect(text).toHaveText('translation one more');
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    expect(saved.tracks.find(t => t.role === 'secondary').segments[1].text).toBe('translation one');
+    expect(saved.tracks.find(t => t.role === 'main').segments.map(s => s.text))
+      .toEqual(sample.tracks[0].segments.map(s => s.text));
+    await panel.press('Escape');
+    await expect(text).toHaveText('translation one');
+    await expect(filename).not.toHaveClass(/\bdirty\b/);
+  } finally {
+    await bound.stop();
+  }
+});
+
 for (const count of [64, 65]) {
   test(`panel edits highlight secondary columns across ${count} bilingual rows until reload`, async ({ page }) => {
     const file = join(directory, `bound-${count}.mosp`);
