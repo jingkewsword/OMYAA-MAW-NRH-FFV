@@ -2,6 +2,7 @@
 
 在 Actions 里打开 `test-matrix.yml`，点 **Run workflow**。在 **Use workflow from** 选择 `ci/maw-v2-inspection`，在 `ref` 输入要测的本仓库分支或提交。留空检查 `2.0dev`。默认分支和 CI 分支使用同名工作流，控制脚本取自所选工作流分支，待测源码的 SHA 见 `resolve` 的摘要。
 
+- `scope` 默认为 `full`，跑完整检查。若 1.x 的 macOS 任务未取得机器，使用同一个待测提交，选择 `legacy-macos-arm64` 或 `legacy-macos-intel` 可仅补跑这三项。Intel 环境可能缺少 Apple Silicon 的 Homebrew 路径。任一项跳过仍会报告失败，单独补验不代表全量通过。2.0 不接受这两个补验选项。
 - 仅手动触发。不会推送代码、创建 PR、打包发布或更改日常 PR 的准入要求。
 - Windows 和 Ubuntu 分别运行 Python 自动发现、根目录 Node 测试和八片 Chromium。每片用完整报告核对本片发现。汇总再核对同一系统的八片是否互斥且覆盖完整清单。每个浏览器用例只执行一次，禁用重试。
 - 2.0 的私人示例单独登记。Python 严格检查只认代码中已明确登记的平台例外。两端的 ID 集合必须相同，且不能在两端同时跳过。检查 1.x 时沿用旧版的发现能力，仍按严格规则报告私人输入、旧便携版和平台跳过，结果可能与 1.x 的日常准入不同。

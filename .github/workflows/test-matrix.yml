@@ -7,6 +7,14 @@ on:
         description: 'Branch or commit to inspect (blank = current branch, or 2.0dev on the inspection branch)'
         type: string
         required: false
+      scope:
+        description: 'Full inspection, or only the 1.x macOS supplement'
+        type: choice
+        default: full
+        options:
+          - full
+          - legacy-macos-arm64
+          - legacy-macos-intel
 
 permissions:
   contents: read
@@ -22,18 +30,29 @@ jobs:
     outputs:
       head: ${{ steps.resolve.outputs.head }}
       legacy: ${{ steps.resolve.outputs.legacy }}
+      full: ${{ steps.resolve.outputs.full }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || (github.ref_name == 'ci/maw-v2-inspection' && '2.0dev') || github.sha }}
           persist-credentials: false
       - id: resolve
+        env:
+          SCOPE: ${{ inputs.scope || 'full' }}
         run: |
           test -f scripts/browser_results.py
           test -f scripts/test_policy.py
           if test -f scripts/ci_full_plan.py && ! test -f scripts/local_test_impact.py; then
             echo "legacy=true" >> "$GITHUB_OUTPUT"
+          elif test "$SCOPE" != full; then
+            echo "::error::The macOS supplement is only available for 1.x targets."
+            exit 1
           fi
+          case "$SCOPE" in
+            full) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+            legacy-macos-arm64|legacy-macos-intel) echo "Only the 1.x macOS checks ($SCOPE)" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac
           head=$(git rev-parse HEAD)
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "待测提交 [${head:0:9}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$head)" >> "$GITHUB_STEP_SUMMARY"
@@ -42,8 +61,8 @@ jobs:
     # These three 1.x cases need a real macOS host. Neither full runner can exercise them.
     needs: resolve
     if: needs.resolve.outputs.legacy == 'true'
-    runs-on: macos-26
-    timeout-minutes: 55
+    runs-on: ${{ inputs.scope == 'legacy-macos-intel' && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,8 +81,10 @@ jobs:
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
         run: |
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          if ! test -x /opt/homebrew/bin/ffprobe; then brew install ffmpeg; fi
-          /opt/homebrew/bin/ffprobe -version
+          if test "$RUNNER_ARCH" = ARM64; then
+            if ! test -x /opt/homebrew/bin/ffprobe; then brew install ffmpeg; fi
+            /opt/homebrew/bin/ffprobe -version
+          fi
           uv sync --frozen --group test
       - name: Check Homebrew discovery, macOS font assets and directory ACLs
         env:
@@ -95,6 +116,7 @@ jobs:
 
   inspect:
     needs: resolve
+    if: needs.resolve.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     strategy:
@@ -177,7 +199,7 @@ jobs:
 
   verify:
     needs: [resolve, inspect, legacy-macos]
-    if: always() && needs.resolve.result == 'success'
+    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
