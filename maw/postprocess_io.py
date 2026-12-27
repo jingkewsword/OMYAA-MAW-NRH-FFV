@@ -166,10 +166,10 @@ def write_artifacts(
         export_project = normalize_project(srt_project) if srt_project is not None else normalized
         srt_content = _render_normalized_srt(export_project, mode="main")
     if project_path is not None:
-        from maw.project_io import rebase_project_media, serialize_mosp
+        from maw.project_io import rebase_project_media, serialize_normalized_mosp
 
         portable = rebase_project_media(normalized, project_path, source_project_path=base)
-        _atomic_write(project_path, serialize_mosp(portable))
+        _atomic_write(project_path, serialize_normalized_mosp(portable))
     if srt_path is not None:
         _atomic_write(srt_path, srt_content)
     if comparison_path is not None and comparison_html is not None:
