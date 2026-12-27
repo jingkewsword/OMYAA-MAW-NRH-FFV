@@ -205,6 +205,8 @@ test('Home stops at the first selectable cue and End respects first occurrence o
       getBoundingClientRect: () => ({ top: 120, bottom: 140 }),
     }));
     const container = {
+      scrollTop: 25,
+      scrollTo({ top }) { assert.equal(top, this.scrollTop); },
       querySelectorAll: () => rows,
       querySelector: selector => rows.find(row => selector.includes(`="${row.dataset[attr]}"`)),
       getBoundingClientRect: () => ({ top: 0, bottom: 400 }),
