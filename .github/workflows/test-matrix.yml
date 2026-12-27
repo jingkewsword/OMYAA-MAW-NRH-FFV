@@ -1,10 +1,10 @@
-name: MAW 2.0 full inspection
+name: MAW full test inspection
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: '2.0 branch or commit to inspect (blank = current branch, or 2.0dev on the inspection branch)'
+        description: 'Branch or commit to inspect (blank = current branch, or 2.0dev on the inspection branch)'
         type: string
         required: false
 
@@ -79,8 +79,10 @@ jobs:
           pnpm run build
           pnpm run build:tool-docs
         shell: bash
-      - if: matrix.layer != 'python'
+      - if: matrix.layer != 'python' && runner.os == 'Linux'
         run: pnpm exec playwright install --with-deps chromium
+      - if: matrix.layer != 'python' && runner.os == 'Windows'
+        run: pnpm exec playwright install chromium
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes ffmpeg fonts-noto-cjk
       - if: runner.os == 'Windows'

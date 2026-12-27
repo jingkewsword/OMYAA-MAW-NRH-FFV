@@ -1,9 +1,10 @@
-"""Manual 2.0 suite. Run from the target checkout. Verify receipts from the driver checkout."""
+"""Manual suite. Run from the target checkout. Verify receipts from the driver checkout."""
 
 from collections import Counter
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -14,6 +15,8 @@ from scripts import browser_results  # noqa: E402
 SHARDS = 8
 OUT = Path(".artifacts/inspection")
 HEAD = os.environ["EXPECTED_HEAD"]
+# 1.x predates the 2.0 automated-only selector and does not test website/dist.
+LEGACY = Path("scripts/ci_full_plan.py").is_file() and not Path("scripts/local_test_impact.py").is_file()
 
 
 def read(path):
@@ -35,11 +38,11 @@ def run(command, *, report=None, limit=1800):
 
 
 def python_suite():
-    code = run([sys.executable, "scripts/run_tests.py", "--automated", "--required",
+    code = run([sys.executable, "scripts/run_tests.py", *([] if LEGACY else ["--automated"]), "--required",
                 "--report", OUT / "python.json", "--full-log", OUT / "python.log"])
     report = read(OUT / "python.json")
     count = report["run"]
-    say(f"Python 运行 {count}，跳过 {len(report['skips'])}，另列人工输入 {len(report['excluded'])}。")
+    say(f"Python 运行 {count}，跳过 {len(report['skips'])}，另列人工输入 {len(report.get('excluded', []))}。")
     if not count or count != len(report["selected_ids"]) or report["exit_code"]:
         return 1
     return code
@@ -61,6 +64,26 @@ def node_suite():
     return code
 
 
+def prepare_site(listed):
+    from scripts.local_test_impact import select_packs
+
+    paths = sorted({f"tests/e2e/{file}" for file, _, _ in browser_results.collection(listed)})
+    if "website" not in select_packs(paths)["packs"]:
+        return 0
+    pnpm = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm")
+    if not pnpm:
+        raise RuntimeError("pnpm unavailable")
+    say("本片包含官网测试，生成预览站点。")
+    for command in ([pnpm, "--dir", "website", "install", "--frozen-lockfile"],
+                    ["node", "website/scripts/sync-maw-docs.mjs"],
+                    [sys.executable, "scripts/build_release_site.py", "--preview"],
+                    [pnpm, "--dir", "website", "run", "build"]):
+        if run(command, limit=300):
+            say("官网准备失败。请先核对该步骤，再判断依赖站点的测试结果。")
+            return 1
+    return 0
+
+
 def chromium(index):
     base = ["node", "node_modules/@playwright/test/cli.js", "test", "--config=tests/config/playwright.config.mjs",
             "--project=chromium", "--workers=2", "--retries=0", "--forbid-only", "--reporter=line,json"]
@@ -69,6 +92,8 @@ def chromium(index):
     command = [*base, f"--shard={index}/{SHARDS}"]
     if run([*command, "--list"], report="list.json", limit=180):
         return 1
+    listed = read(OUT / "list.json")
+    site_code = 0 if LEGACY else prepare_site(listed)
     code = run(command, report="actual.json", limit=2100)
     actual = read(OUT / "actual.json")
     cases = browser_results.collection(actual)
@@ -77,8 +102,8 @@ def chromium(index):
     for (file, title, _), test in cases.items():
         if test["status"] != "expected":
             print(file, *title, test["status"])
-    browser_results.validate(read(OUT / "list.json"), actual, index, SHARDS)
-    return code
+    browser_results.validate(listed, actual, index, SHARDS)
+    return code or site_code
 
 
 def inspect(layer):
@@ -101,8 +126,21 @@ def inspect(layer):
     return code
 
 
+def python_coverage(report):
+    ids = set(report["selected_ids"])
+    skips = {skip["id"] for skip in report["skips"]}
+    if not ids or len(ids) != len(report["selected_ids"]) or report["run"] != len(ids) or not skips <= ids:
+        raise ValueError("Python discovery and actual test identities disagree")
+    if report["exit_code"] or any(s["platform_not_applicable"] is not True for s in report["skips"]):
+        raise ValueError("Python required checks failed or a skip was not an OS guard")
+    if any(report[key] for key in ("failures", "errors", "expected_failures", "unexpected_successes")):
+        raise ValueError("Python tests did not all pass")
+    return ids, skips
+
+
 def verify():
     problems = []
+    python = []
     for os_name, runner in (("ubuntu-latest", "Linux"), ("windows-latest", "Windows")):
         full, lists = None, []
         for layer in ("python", "node", *(f"browser-{i}" for i in range(1, SHARDS + 1))):
@@ -117,6 +155,8 @@ def verify():
                 receipt = read(folder / "receipt.json")
                 if receipt != {"head": HEAD, "layer": layer, "os": runner, "exit": 0}:
                     problems.append(f"{runner} {layer}: tests failed or wrong receipt")
+                elif layer == "python":
+                    python.append(python_coverage(read(folder / "python.json")))
             except (OSError, KeyError, TypeError, ValueError) as error:
                 problems.append(f"{runner} {layer}: {error}")
         try:
@@ -124,6 +164,15 @@ def verify():
             say(f"- {runner} Chromium 的 {SHARDS} 片与完整发现一致，共 {len(browser_results.collection(full))} 项。")
         except (KeyError, TypeError, ValueError) as error:
             problems.append(f"{runner} browser discovery: {error}")
+    if len(python) == 2:
+        (linux, on_linux), (windows, on_windows) = python
+        if linux != windows:
+            problems.append(f"Python discovery differs across OS: {len(linux ^ windows)} IDs")
+        missing = on_linux & on_windows
+        if missing:
+            problems.append(f"Python skipped on both systems: {sorted(missing)}")
+        if not missing and linux == windows:
+            say(f"- Python 两端发现一致，{len(linux)} 项自动用例各至少通过一次。")
     for problem in problems:
         say("- " + problem)
     return int(bool(problems) or os.environ["INSPECTION_RESULT"] != "success")
