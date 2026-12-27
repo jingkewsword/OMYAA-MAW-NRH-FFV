@@ -1,0 +1,137 @@
+name: MAW 2.0 full inspection
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '2.0 branch or commit to inspect (blank = current branch, or 2.0dev on the inspection branch)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      head: ${{ steps.resolve.outputs.head }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || (github.ref_name == 'ci/maw-v2-inspection' && '2.0dev') || github.sha }}
+          persist-credentials: false
+      - id: resolve
+        run: |
+          test -f scripts/browser_results.py
+          test -f scripts/test_policy.py
+          head=$(git rev-parse HEAD)
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+          echo "待测提交 [${head:0:9}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$head)" >> "$GITHUB_STEP_SUMMARY"
+
+  inspect:
+    needs: resolve
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        layer: [python, node, browser-1, browser-2, browser-3, browser-4, browser-5, browser-6, browser-7, browser-8]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.resolve.outputs.head }}
+          persist-credentials: false
+      # Keep the runner independent from the checked-out 2.0 code under test.
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .artifacts/driver
+          sparse-checkout: .github/inspection
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.4'
+          enable-cache: true
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.28.4
+          run_install: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.23.4'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Install locked dependencies and build both interfaces
+        run: |
+          uv sync --frozen --group dev --group test
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run build
+          pnpm run build:tool-docs
+        shell: bash
+      - if: matrix.layer != 'python'
+        run: pnpm exec playwright install --with-deps chromium
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes ffmpeg fonts-noto-cjk
+      - if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/maw-ffmpeg-cache
+          key: windows-ffmpeg-${{ runner.os }}-${{ runner.arch }}-8.1.2-${{ hashFiles('.artifacts/driver/.github/inspection/ci_windows_ffmpeg.py') }}
+      - if: runner.os == 'Windows'
+        run: python scripts/run_check.py --timeout 840 -- python .artifacts/driver/.github/inspection/ci_windows_ffmpeg.py
+      - name: Check media capabilities
+        shell: bash
+        run: |
+          ffprobe -version
+          ffmpeg -hide_banner -filters 2>&1 | grep -E ' ass +V->V'
+          ffmpeg -hide_banner -encoders 2>&1 | grep -F libx264
+          ffmpeg -hide_banner -encoders 2>&1 | grep -F libwebp
+      - name: Run all selected cases and verify outcomes
+        env:
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+        run: uv run --no-sync python .artifacts/driver/.github/inspection/run.py ${{ matrix.layer }}
+      - name: Save test reports and logs without media or traces
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: inspection-${{ matrix.os }}-${{ matrix.layer }}
+          path: |
+            .artifacts/inspection/
+            .artifacts/checks/*/output.log
+            .artifacts/checks/*/result.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: [resolve, inspect]
+    if: always() && needs.resolve.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/inspection
+            scripts
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: inspection-*
+          path: evidence
+      - name: Compare discovery with every shard on each OS
+        env:
+          EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
+          INSPECTION_RESULT: ${{ needs.inspect.result }}
+        run: python .github/inspection/run.py verify
