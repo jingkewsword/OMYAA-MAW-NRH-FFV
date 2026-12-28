@@ -1178,6 +1178,30 @@ class LocalEditorServerTests(CompactContainerAssertions, unittest.TestCase):
         self.assertIn("reapeaks-wave-layer-payload", inlined)
         self.assertIn("loudness-layer-payload", inlined)
 
+    def test_page_workspace_changes_are_local_and_do_not_copy_subtitles(self) -> None:
+        class Tracks(list):
+            def __deepcopy__(self, memo):
+                raise AssertionError("page rendering copied the whole track list")
+
+        project = server_editor.load_blank_project(str(self.stickers))
+        data = project.data
+        data["tracks"] = Tracks(data["tracks"])
+        get_main_track(data)["segments"].append({"id": "one", "text": "字幕", "start": 0, "end": 1000})
+        preset = {"rows": [20, 50, 30], "navigation": {"x": 1}}
+        settings = server_editor.ServerSettings(saved_workspaces={"custom": preset}, active_workspace_name="custom")
+        for workspace, expected in (
+            ({"navigation": {"x": 2}}, {"rows": [20, 50, 30], "selectedPreset": "saved:custom"}),
+            ({"selectedPreset": "local", "navigation": {"x": 3}}, {"selectedPreset": "local"}),
+        ):
+            data["workspace"] = workspace
+            before = json.dumps([data, settings.saved_workspaces])
+            with self.subTest(workspace=workspace), mock.patch.object(edit, "render_editor_page", return_value="") as render:
+                server_editor.build_server_page(project, settings)
+                page_data = json.loads(render.call_args.kwargs["data_json"])
+                self.assertEqual(page_data["workspace"], expected)
+                self.assertEqual(page_data["tracks"], data["tracks"])
+                self.assertEqual(json.dumps([data, settings.saved_workspaces]), before)
+
     def test_media_less_project_loads_without_a_sticker_directory(self) -> None:
         project_path = self.root / "no-stickers.mosp"
         project_path.write_text(
@@ -2467,14 +2491,36 @@ class LocalEditorServerTests(CompactContainerAssertions, unittest.TestCase):
             self.assertEqual(server.project_binding_payload(), old)
             self.assertEqual(server.project.media_path, self.media)
 
+    def test_takeover_ignores_only_derived_frame_fields_without_editing_either_project(self) -> None:
+        item = {"text": "甲", "start": 0, "end": 1000, "vendor": {"start_frame": 7}}
+        disk = make_project([{"start": 0, "end": 1000, "text": "甲", "items": [item]}])
+        opened = json.loads(json.dumps(disk))
+        cue = get_main_track(opened)["segments"][0]
+        cue["start_frame"] = 0
+        cue["items"][0]["end_frame"] = 30
+        before = json.dumps([disk, opened])
+        self.assertTrue(server_editor._attach_segments_match(disk, opened))
+        self.assertEqual(json.dumps([disk, opened]), before)
+
+        opened["timebase"] = {"unit": "frames", "fps": 30}
+        self.assertFalse(server_editor._attach_segments_match(disk, opened))
+        opened["timebase"]["unit"] = "milliseconds"
+        cue["items"][0]["vendor"]["start_frame"] = 8
+        self.assertFalse(server_editor._attach_segments_match(disk, opened))
+        get_main_track(opened)["segments"].clear()
+        self.assertFalse(server_editor._attach_segments_match(disk, opened))
+
     def test_rejected_attachment_does_not_convert_mp3(self) -> None:
         project = server_editor.load_blank_project(str(self.stickers))
         with server_editor.EditorServer(("127.0.0.1", 0), project) as server, \
                 mock.patch.object(server_editor, "project_mp3_m4a") as convert:
-            with self.assertRaisesRegex(server_editor.AttachProjectError, "内容不一致"):
-                server.attach_project(self.project_path.name, {
-                    "media": str(self.media), "segments": [{"start": 0, "end": 500, "text": "other"}],
-                })
+            browser = {"media": str(self.media), "segments": [{"start": 0, "end": 500, "text": "other"}]}
+            before = json.dumps(browser)
+            with mock.patch.object(server_editor, "import_project", wraps=server_editor.import_project) as load:
+                with self.assertRaisesRegex(server_editor.AttachProjectError, "内容不一致"):
+                    server.attach_project(self.project_path.name, browser)
+                self.assertIs(load.call_args.args[0], browser)
+            self.assertEqual(json.dumps(browser), before)
             for metadata in ({"source_fingerprint": source_fingerprint(self.other_media)}, {"selected_audio_track": 1}):
                 with self.assertRaisesRegex(server_editor.AttachProjectError, "原片或处理音轨不同"):
                     server.attach_project(self.project_path.name, {
