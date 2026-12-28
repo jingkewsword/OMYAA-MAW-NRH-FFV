@@ -187,12 +187,41 @@ def _instruction(prompt: str, packed: list) -> str:
     )
 
 
+def _allowed_ranges(positions: list[int]) -> list[list[int]]:
+    """Encode sorted eligible positions without bridging a protected gap."""
+    ranges: list[list[int]] = []
+    for pos in positions:
+        if ranges and ranges[-1][1] + 1 == pos:
+            ranges[-1][1] = pos
+        else:
+            ranges.append([pos, pos])
+    return ranges
+
+
+def _wire_request(prompt: str, blocks: list[dict], *, ranges: bool) -> tuple[str, list[dict]]:
+    instruction = _instruction(prompt, blocks)
+    if not ranges or len(blocks) != 1:
+        return instruction, blocks
+    hint = (
+        "\nallowed 的每个 [a,b] 表示从 a 到 b 的所有可选编号，含两端。"
+        "\n只返回选中的断点，不要抄写输入或列出全部可选编号。拿不准时保留原 cuts。"
+        '单块只返回 {"cuts":[...]}，数组中只能填整数。'
+    )
+    # Compare the fields that change, including the cost of explaining them.
+    allowed = blocks[0]["allowed"]
+    spans = _allowed_ranges(allowed)
+    if len(json.dumps(allowed)) <= len(json.dumps(spans)) + len(hint):
+        return instruction, blocks
+    return instruction + hint, [dict(blocks[0], allowed=spans)]
+
+
 class BoundaryRequests:
     """One foreground call and at most one speculative call, consumed in source order."""
 
-    def __init__(self, complete: Callable, pack: bool, pool: ThreadPoolExecutor):
+    def __init__(self, complete: Callable, pack: bool, pool: ThreadPoolExecutor, *, ranges: bool = False):
         self.complete = complete
         self.pack = pack
+        self.ranges = ranges
         self.pool = pool
         self.pending = {}
         self.ahead = None
@@ -206,7 +235,7 @@ class BoundaryRequests:
         if number in self.pending:
             return None
         if self.ahead and self.ahead[0] == number:
-            _, blocks, future = self.ahead
+            _, (instruction, blocks), future = self.ahead
             self.ahead = None
         else:
             future = None
@@ -215,7 +244,9 @@ class BoundaryRequests:
                 if self.pack and attempt == 1
                 else [request_block(batches[number - 1], 1)]
             )
-        instruction = _instruction(prompt, blocks)
+            instruction, blocks = _wire_request(
+                prompt, blocks, ranges=self.ranges and attempt == 1 and not self.throttled
+            )
         trace.start(number, attempt, instruction, blocks)
         if future is not None:
             response = future.result()
@@ -231,10 +262,9 @@ class BoundaryRequests:
                 extra = _pack(following, batches, checkpoint)
                 if extra:
                     self.calls += 1
-                    task = self.pool.submit(
-                        self.complete, _instruction(prompt, extra), extra
-                    )
-                    self.ahead = following, extra, task
+                    prepared = _wire_request(prompt, extra, ranges=self.ranges)
+                    task = self.pool.submit(self.complete, *prepared)
+                    self.ahead = following, prepared, task
             self.calls += 1
             response = self.complete(instruction, blocks)
         trace.update(response=response)

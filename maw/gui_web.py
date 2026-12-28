@@ -1717,6 +1717,7 @@ class LauncherApi:
                     asr_max_words=fallback_limit(payload.get("asrMaxWords"), 13),
                     boundary_profile=(settings.provider_id, settings.model, settings.base_url, settings.reasoning_mode)
                     if operation == "resegment" else (),
+                    boundary_ranges=operation == "resegment",
                 ),
                 complete=complete,
                 on_status=emit_status,
