@@ -4,7 +4,9 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -106,6 +108,66 @@ def chromium(index):
     return code or site_code
 
 
+def compare_browser():
+    """Compare exactly one modified spec with its parent, on the same runner."""
+    def git(*args):
+        return subprocess.check_output(["git", *args])
+
+    parent, = git("show", "-s", "--format=%P", HEAD).decode().split()
+    changed, = git("diff", "--name-only", "--no-renames", "-z", parent, HEAD).decode().rstrip("\0").split("\0")
+    if not re.fullmatch(r"tests/e2e/[a-zA-Z0-9_-]+\.spec\.mjs", changed):
+        raise ValueError("A comparison requires a commit modifying a single existing e2e spec")
+    spec = Path(changed)
+    if spec.resolve().parent != Path.cwd() / "tests" / "e2e" or spec.is_symlink() or not spec.is_file():
+        raise ValueError("Expected a regular spec file inside the checkout")
+    versions = {}
+    for name, sha in (("A", parent), ("B", HEAD)):
+        mode = git("ls-tree", sha, "--", changed).split(maxsplit=1)[0]
+        if mode not in (b"100644", b"100755"):
+            raise ValueError("Both revisions must contain a regular test file")
+        versions[name] = git("show", f"{sha}:{changed}")
+    if versions["A"] == versions["B"]:
+        raise ValueError("Comparison needs two different spec bodies")
+    original = spec.read_bytes()
+    command = ["node", "node_modules/@playwright/test/cli.js", "test", "--config=tests/config/playwright.config.mjs",
+               "--project=chromium", "--workers=1", "--retries=0", "--forbid-only", "--reporter=line,json",
+               spec.name]
+    report = {"file": changed, "A": parent, "B": HEAD, "runs": [], "valid": False}
+    say(f"### {spec.name} · A {parent[:9]} · B {HEAD[:9]}")
+    try:
+        inventory = None
+        for mode, contents in versions.items():
+            spec.write_bytes(contents)
+            listing = f"list-{mode}.json"
+            if run([*command, "--list"], report=listing, limit=120):
+                return 1
+            listed = read(OUT / listing)
+            ids = set(browser_results.collection(listed))
+            if (listed["errors"] or not ids or any(file != spec.name for file, _, _ in ids)
+                    or (inventory is not None and ids != inventory)):
+                raise ValueError("Baseline and candidate must discover the same nonempty set of tests")
+            inventory = ids
+        for index, mode in enumerate("ABBABAAB", 1):
+            spec.write_bytes(versions[mode])
+            name = f"actual-{index}-{mode}.json"
+            code = run(command, report=name, limit=300)
+            data = read(OUT / name)
+            tests = browser_results.collection(data)
+            if (code or data["errors"] or set(tests) != inventory or data["config"]["workers"] != 1
+                    or any(len(t["results"]) != 1 or t["results"][0]["status"] != "passed"
+                           or t["results"][0]["retry"] or t["expectedStatus"] != "passed" for t in tests.values())):
+                raise ValueError(f"{mode} run {index} was incomplete or failed; comparison invalid")
+            report["runs"].append({"order": index, "mode": mode, "passed": len(tests), "ms": data["stats"]["duration"]})
+        report["valid"] = True
+    finally:
+        spec.write_bytes(original)
+        (OUT / "comparison.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    for mode in versions:
+        ms = statistics.median(x["ms"] for x in report["runs"] if x["mode"] == mode)
+        say(f"- {mode}: {len(inventory)} tests × 4, median {ms / 1000:.1f} s")
+    return 0
+
+
 def inspect(layer):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if head != HEAD:
@@ -118,6 +180,8 @@ def inspect(layer):
             code = python_suite()
         elif layer == "node":
             code = node_suite()
+        elif layer == "compare":
+            code = compare_browser()
         else:
             code = chromium(int(layer.removeprefix("browser-")))
     finally:
@@ -141,9 +205,12 @@ def python_coverage(report):
 def verify():
     problems = []
     python = []
+    layers = ["python"]
+    if os.environ.get("INSPECTION_SCOPE", "full") == "full":
+        layers.extend(["node", *(f"browser-{i}" for i in range(1, SHARDS + 1))])
     for os_name, runner in (("ubuntu-latest", "Linux"), ("windows-latest", "Windows")):
         full, lists = None, []
-        for layer in ("python", "node", *(f"browser-{i}" for i in range(1, SHARDS + 1))):
+        for layer in layers:
             folder = Path("evidence", f"inspection-{os_name}-{layer}", "inspection")
             try:
                 if layer.startswith("browser-"):
@@ -159,6 +226,8 @@ def verify():
                     python.append(python_coverage(read(folder / "python.json")))
             except (OSError, KeyError, TypeError, ValueError) as error:
                 problems.append(f"{runner} {layer}: {error}")
+        if "node" not in layers:
+            continue
         try:
             browser_results.validate_shard_partition(full, lists, SHARDS)
             say(f"- {runner} Chromium 的 {SHARDS} 片与完整发现一致，共 {len(browser_results.collection(full))} 项。")

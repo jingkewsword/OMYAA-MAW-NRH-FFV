@@ -8,11 +8,13 @@ on:
         type: string
         required: false
       scope:
-        description: 'Full inspection, or only the 1.x macOS supplement'
+        description: 'Full inspection, Python only, one-spec A/B, or 1.x macOS only'
         type: choice
         default: full
         options:
           - full
+          - python
+          - compare
           - legacy-macos-arm64
           - legacy-macos-intel
 
@@ -32,6 +34,7 @@ jobs:
       legacy: ${{ steps.resolve.outputs.legacy }}
       native_probe: ${{ steps.resolve.outputs.native_probe }}
       full: ${{ steps.resolve.outputs.full }}
+      layers: ${{ steps.resolve.outputs.layers }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -49,12 +52,19 @@ jobs:
             if grep -Fq '/opt/homebrew/bin/ffprobe' tests/test_alignment_ffmpeg_worker.py; then
               echo "native_probe=true" >> "$GITHUB_OUTPUT"
             fi
-          elif test "$SCOPE" != full; then
+          elif [[ "$SCOPE" == legacy-macos-* ]]; then
             echo "::error::The macOS supplement is only available for 1.x targets."
             exit 1
           fi
           case "$SCOPE" in
-            full) echo "full=true" >> "$GITHUB_OUTPUT" ;;
+            full)
+              echo "full=true" >> "$GITHUB_OUTPUT"
+              echo 'layers=["python","node","browser-1","browser-2","browser-3","browser-4","browser-5","browser-6","browser-7","browser-8"]' >> "$GITHUB_OUTPUT"
+              ;;
+            python|compare)
+              echo "layers=[\"$SCOPE\"]" >> "$GITHUB_OUTPUT"
+              echo "Selected scope · $SCOPE" >> "$GITHUB_STEP_SUMMARY"
+              ;;
             legacy-macos-arm64|legacy-macos-intel) echo "Only the 1.x macOS checks ($SCOPE)" >> "$GITHUB_STEP_SUMMARY" ;;
             *) exit 1 ;;
           esac
@@ -65,7 +75,7 @@ jobs:
   legacy-macos:
     # Two 1.x checks need macOS. The third only needs a native probe on older revisions.
     needs: resolve
-    if: needs.resolve.outputs.legacy == 'true'
+    if: needs.resolve.outputs.legacy == 'true' && (needs.resolve.outputs.full == 'true' || startsWith(inputs.scope, 'legacy-macos-'))
     runs-on: >-
       ${{ (inputs.scope == 'legacy-macos-arm64' ||
            (needs.resolve.outputs.native_probe == 'true' && inputs.scope != 'legacy-macos-intel'))
@@ -126,7 +136,7 @@ jobs:
 
   inspect:
     needs: resolve
-    if: needs.resolve.outputs.full == 'true'
+    if: needs.resolve.outputs.layers != ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     strategy:
@@ -134,12 +144,13 @@ jobs:
       max-parallel: 8
       matrix:
         os: [ubuntu-latest, windows-latest]
-        layer: [python, node, browser-1, browser-2, browser-3, browser-4, browser-5, browser-6, browser-7, browser-8]
+        layer: ${{ fromJSON(needs.resolve.outputs.layers) }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.resolve.outputs.head }}
           persist-credentials: false
+          fetch-depth: ${{ matrix.layer == 'compare' && 2 || 1 }}
       # Keep the runner independent from the checked-out 2.0 code under test.
       - uses: actions/checkout@v5
         with:
@@ -209,7 +220,7 @@ jobs:
 
   verify:
     needs: [resolve, inspect, legacy-macos]
-    if: always() && needs.resolve.result == 'success' && needs.resolve.outputs.full == 'true'
+    if: always() && needs.resolve.result == 'success' && (needs.resolve.outputs.full == 'true' || inputs.scope == 'python')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -227,9 +238,10 @@ jobs:
         env:
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
           INSPECTION_RESULT: ${{ needs.inspect.result }}
+          INSPECTION_SCOPE: ${{ inputs.scope || 'full' }}
         run: python .github/inspection/run.py verify
       - name: Require the 1.x macOS supplement
-        if: always() && needs.resolve.outputs.legacy == 'true'
+        if: always() && needs.resolve.outputs.full == 'true' && needs.resolve.outputs.legacy == 'true'
         env:
           MAC_RESULT: ${{ needs.legacy-macos.result }}
           EXPECTED_HEAD: ${{ needs.resolve.outputs.head }}
