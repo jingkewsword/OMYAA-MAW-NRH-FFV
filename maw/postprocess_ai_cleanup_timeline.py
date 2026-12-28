@@ -97,6 +97,10 @@ def parse_timeline(text: str, rows: Sequence[Mapping[str, str]], items_by_id: Ma
                 raise ValueError("待确认或删除注释需要具体原因")
             body = body[:annotation.start()]
         original, mask = _marked_source(body)
+        # A Markdown hard break can follow a copied line. Only ignore the
+        # extra pair outside strike-throughs when the source matches exactly.
+        if body.endswith("  ") and original == row["asrText"] + "  ":
+            original = row["asrText"]
         if original != row["asrText"]:
             raise ValueError(f"{row['id']} 改写了原文；只能插入划删或行尾注释")
         items = items_by_id[row["id"]]

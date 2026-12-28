@@ -147,6 +147,25 @@ class TimelineCleanupTest(CompactContainerAssertions, AiCleanupTestCase):
             self.assertFalse(list(self.directory.glob("*.srt")))
             self.assertFalse(list(self.directory.glob("*.html")))
 
+    def test_markdown_hard_break_does_not_change_the_text_or_cut_offsets(self):
+        artifact, project, calls = self.execute(
+            ["原文", "这个这个方法", "结束"],
+            "[c001] 原文  \n[c002] ~~这个~~这个方法  \n[c003] 结束",
+        )
+        self.assertEqual(len(calls), 3)  # one draft, one scan and one review
+        self.assertEqual(artifact.stats["removedItems"], 2)
+        source = get_main_track(project)["segments"][1]
+        self.assertEqual(source["text"], "这个这个方法")
+        cut = project["gap_remove"]["provenance"]["sources"]["ai_cleanup"][0]
+        self.assertEqual((cut["start"], cut["end"]), (source["items"][0]["start"], source["items"][1]["end"]))
+
+    def test_hard_break_cannot_hide_a_rewrite_or_expand_a_cut(self):
+        rows = [{"id": "c001", "asrText": "Do not"}, {"id": "c002", "asrText": "OK"}]
+        items = {"c001": [{"text": "Do"}, {"text": " not"}], "c002": [{"text": "OK"}]}
+        for changed in ("Donot  ", "Do  not  ", "Do not!  ", "~~Do not  ~~", "Do not\t"):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "改写了原文"):
+                parse_timeline(f"[c001] {changed}\n[c002] OK", rows, items)
+
     def test_malformed_draft_retry_keeps_the_markdown_protocol(self):
         source = _write_project(self.directory, _project([_segment(0, 1000, "内容")]))
         prompts = []

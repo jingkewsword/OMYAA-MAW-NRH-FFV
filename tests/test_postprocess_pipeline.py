@@ -284,6 +284,7 @@ class PostprocessPipelineTests(CompactContainerAssertions, unittest.TestCase):
         with mock.patch("maw.postprocess_pipeline.run_llm_postprocess", return_value=SubtitleArtifact(self.project, self.srt, self.project, self.srt)) as process:
             run_postprocess_pipeline(plan, media_path=self.media, project_path=self.project, srt_path=self.srt, env_path=self.env_path, ffmpeg_path=None, cancel_event=Event(), llm_settings=settings)
         self.assertEqual(process.call_args.args[0].max_chars, 18)
+        self.assertTrue(process.call_args.args[0].boundary_ranges)
         plan["steps"][0]["maxChars"] = "-1"
         _, errors = validate_plan(plan, env_path=self.env_path, media_path=self.media, llm_settings=settings)
         self.assertEqual(errors[0]["field"], "postprocessResegmentMaxChars")

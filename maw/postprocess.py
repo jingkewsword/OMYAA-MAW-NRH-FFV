@@ -76,6 +76,8 @@ class LlmPostprocessRequest:
     limit_mode: str = ""
     asr_max_len: int = 18
     asr_max_words: int = 13
+    # Native clients opt in. Existing callbacks still receive flat integer lists.
+    boundary_ranges: bool = False
 
 
 class PostprocessStepError(RuntimeError):
@@ -317,9 +319,6 @@ def _run_llm_postprocess(
     begin_commit: Callable[[], bool] | None,
 ) -> SubtitleArtifact:
     _raise_if_cancelled(is_cancelled)
-    if request.operation == "resegment":
-        from maw.postprocess_resegment import run_resegment
-        return run_resegment(request, complete=complete, on_status=on_status, is_cancelled=is_cancelled, begin_commit=begin_commit)
     _notify_status(on_status, "toolbox_status_reading")
     project, source_project, source_srt = _load_input(request.project_path, request.srt_path)
     operation_prompt = PROMPTS.get(request.operation, PROMPTS["custom"]) if request.task_prompt is None else request.task_prompt.strip()
@@ -330,15 +329,13 @@ def _run_llm_postprocess(
             raise ValueError("「将双语字幕合并为单个字幕」与「只翻译非中文（英文）的字幕」不能同时启用，请只选择一个输出方式。")
         if source_project is None or not get_tracks_by_role(project, "secondary"):
             _reject_recursive_translation_input(source_project, source_srt, request.operation)
-    item_aware_resegment = request.operation == "resegment" and _has_complete_items(project)
     system_prompt = _protocol_prompt(
         operation_prompt,
         custom,
         strict_translation=strict_translation,
-        item_aware_resegment=item_aware_resegment,
     )
     system_prompt += ANNOTATION_PROMPT
-    cues = _llm_cues(project, include_items=item_aware_resegment)
+    cues = _llm_cues(project)
     preserved_blank_source_ids: set[str] = set()
     preserved_target_source_ids: set[str] = set()
     if strict_translation:
@@ -372,7 +369,6 @@ def _run_llm_postprocess(
     responses: list[Mapping[str, JsonValue]] = []
     skipped_source_ids: set[str] = set()
     response_warnings: list[str] = []
-    response_modes: list[str] = []
     degraded_warnings: list[str] = []
     degraded_batches = 0
     degraded_source_ids: set[str] = set()
@@ -388,12 +384,10 @@ def _run_llm_postprocess(
                     complete, system_prompt, batch, batch_number=index,
                     total_batches=len(batches), repair_budget=repair_budget,
                 )
-                response_mode = "cues"
             else:
                 response = complete(system_prompt, batch)
-                clean_response, batch_skipped, batch_warnings, response_mode = _sanitize_llm_response(
+                clean_response, batch_skipped, batch_warnings = _sanitize_llm_response(
                     response, batch, batch_number=index, strict_translation=False,
-                    item_aware_resegment=item_aware_resegment,
                 )
         except (LlmClientError, PostprocessStepError) as error:
             if error.category == "cancelled":
@@ -417,7 +411,6 @@ def _run_llm_postprocess(
                 f"第 {index}/{len(batches)} 批（{first_id}–{last_id}）处理失败：{error}", error,
             ) from error
         responses.append(clean_response)
-        response_modes.append(response_mode)
         skipped_source_ids.update(batch_skipped)
         response_warnings.extend(batch_warnings)
         _notify_status(on_status, "toolbox_status_llm_batch_done", current=index, total=len(batches))
@@ -436,41 +429,17 @@ def _run_llm_postprocess(
         raise ValueError(f"翻译结果仍有遗漏，未写出输出产物。{detail}")
     _notify_status(on_status, "toolbox_status_reorganizing")
     response = _combine_llm_responses(responses)
-    if item_aware_resegment and all(mode == "atoms" for mode in response_modes):
-        processed, warnings = _apply_llm_atom_groups_with_warnings(
-            project,
-            response,
-            skipped_source_ids=skipped_source_ids | degraded_source_ids,
-            preserve_skipped_source_ids=degraded_source_ids,
-        )
-    elif item_aware_resegment and all(mode == "cues" for mode in response_modes):
-        processed, warnings = _apply_llm_groups_with_warnings(
-            project,
-            response,
-            strict_translation=strict_translation,
-            skipped_source_ids=skipped_source_ids | degraded_source_ids,
-            preserve_skipped_source_ids=degraded_source_ids,
-            preserve_items_on_equal_text=False,
-            drop_items=True,
-        )
-        warnings = (
-            "模型未返回字词边界，已使用字幕级安全重分句；成功处理的字幕不保留逐词时间码，失败批次原样保留。",
-            *warnings,
-        )
-    elif item_aware_resegment:
-        raise ValueError("LLM 分批返回了不一致的字词边界协议，未写出输出产物。")
-    else:
-        application_skipped_source_ids = skipped_source_ids | degraded_source_ids | preserved_blank_source_ids | preserved_target_source_ids
-        processed, warnings = _apply_llm_groups_with_warnings(
-            project,
-            response,
-            strict_translation=strict_translation,
-            skipped_source_ids=application_skipped_source_ids,
-            preserve_skipped_source_ids=degraded_source_ids | preserved_blank_source_ids | preserved_target_source_ids,
-            preserve_items_on_equal_text=not strict_translation,
-            drop_items=strict_translation,
-            guard_proofread_merges=request.operation == "proofread",
-        )
+    preserved = degraded_source_ids | preserved_blank_source_ids | preserved_target_source_ids
+    processed, warnings = _apply_llm_groups_with_warnings(
+        project,
+        response,
+        strict_translation=strict_translation,
+        skipped_source_ids=skipped_source_ids | preserved,
+        preserve_skipped_source_ids=preserved,
+        preserve_items_on_equal_text=not strict_translation,
+        drop_items=strict_translation,
+        guard_proofread_merges=request.operation == "proofread",
+    )
     if skipped_source_ids:
         warnings = (
             _format_skip_summary(skipped_source_ids),
@@ -781,15 +750,12 @@ def _complete_strict_translation_batch(
             f"第 {batch_number}/{total_batches} 批{label}（{first_id}–{last_id}）失败：{error}",
             error,
         ) from error
-    clean_response, skipped, warnings, response_mode = _sanitize_llm_response(
+    clean_response, skipped, warnings = _sanitize_llm_response(
         response,
         batch,
         batch_number=batch_number,
         strict_translation=True,
-        item_aware_resegment=False,
     )
-    if response_mode != "cues":
-        raise ValueError("翻译返回了不兼容的结果格式，未写出输出产物。")
     repair_budget.record(batch, skipped)
     if not skipped:
         return clean_response, frozenset(), ()
@@ -831,15 +797,12 @@ def _complete_strict_translation_batch(
                 f"第 {batch_number}/{total_batches} 批遗漏字幕重试（{cue_id}）失败：{error}",
                 error,
             ) from error
-        repaired, remaining, repair_warnings, repaired_mode = _sanitize_llm_response(
+        repaired, remaining, repair_warnings = _sanitize_llm_response(
             repair_response,
             missing_batch,
             batch_number=batch_number,
             strict_translation=True,
-            item_aware_resegment=False,
         )
-        if repaired_mode != "cues":
-            raise ValueError("翻译遗漏字幕重试返回了不兼容的结果格式，未写出输出产物。")
         repair_budget.record(missing_batch, remaining)
         response_parts.append(repaired)
         if not remaining:
@@ -990,8 +953,7 @@ def _sanitize_llm_response(
     *,
     batch_number: int,
     strict_translation: bool,
-    item_aware_resegment: bool,
-) -> tuple[JsonDict, frozenset[str], tuple[str, ...], str]:
+) -> tuple[JsonDict, frozenset[str], tuple[str, ...]]:
     """Keep valid groups and mark source cues with unusable model output.
 
     A malformed JSON document is rejected by the client before this function
@@ -1001,9 +963,6 @@ def _sanitize_llm_response(
     raw_groups = response.get("groups")
     if not isinstance(raw_groups, list):
         raise ValueError("LLM response must contain a groups array")
-    response_mode = _response_mode(response, item_aware_resegment=item_aware_resegment)
-    if response_mode == "atoms":
-        return _sanitize_atom_response(response, batch, batch_number=batch_number)
     expected_ids = tuple(str(cue["id"]) for cue in batch)
     expected_set = set(expected_ids)
     index_by_id = {cue_id: index for index, cue_id in enumerate(expected_ids)}
@@ -1112,82 +1071,7 @@ def _sanitize_llm_response(
     skipped_ids = frozenset(skipped_details)
     details = tuple(skipped_details[cue_id] for cue_id in expected_ids if cue_id in skipped_details)
     annotations, note_warnings = validate_annotations(response.get("annotations"), cue_by_id)
-    return {"groups": accepted_groups, "annotations": annotations}, skipped_ids, (*details, *note_warnings), "cues"
-
-
-def _response_mode(response: Mapping[str, JsonValue], *, item_aware_resegment: bool) -> str:
-    if not item_aware_resegment:
-        return "cues"
-    raw_groups = response.get("groups")
-    if not isinstance(raw_groups, list) or not raw_groups:
-        return "cues"
-    return "atoms" if any(
-        isinstance(group, dict) and "atom_ids" in group
-        for group in raw_groups
-    ) else "cues"
-
-
-def _sanitize_atom_response(
-    response: Mapping[str, JsonValue],
-    batch: Sequence[dict[str, JsonValue]],
-    *,
-    batch_number: int,
-) -> tuple[JsonDict, frozenset[str], tuple[str, ...], str]:
-    """Validate an atom-only response without trusting model text or timing."""
-    expected_atom_ids: list[str] = []
-    for cue in batch:
-        raw_items = cue.get("items")
-        if not isinstance(raw_items, list):
-            return _reject_atom_batch(batch, batch_number, "输入字幕缺少有效字词时间码")
-        for item in raw_items:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                return _reject_atom_batch(batch, batch_number, "输入字词时间码格式无效")
-            expected_atom_ids.append(str(item["id"]))
-
-    raw_groups = response.get("groups")
-    if not isinstance(raw_groups, list) or not raw_groups:
-        return _reject_atom_batch(batch, batch_number, "模型未返回有效 atom_ids")
-    atom_positions = {atom_id: index for index, atom_id in enumerate(expected_atom_ids)}
-    accepted_groups: list[JsonValue] = []
-    flattened: list[str] = []
-    seen: set[str] = set()
-    for group_index, raw_group in enumerate(raw_groups, start=1):
-        if not isinstance(raw_group, dict):
-            return _reject_atom_batch(batch, batch_number, f"模型第 {group_index} 组不是对象")
-        raw_ids = raw_group.get("atom_ids")
-        if (
-            not isinstance(raw_ids, list)
-            or not raw_ids
-            or not all(isinstance(value, str) and value for value in raw_ids)
-        ):
-            return _reject_atom_batch(batch, batch_number, f"模型第 {group_index} 组缺少有效 atom_ids")
-        atom_ids = [str(value) for value in raw_ids]
-        if any(atom_id not in atom_positions for atom_id in atom_ids):
-            return _reject_atom_batch(batch, batch_number, f"模型第 {group_index} 组包含未知 atom ID")
-        if any(atom_id in seen for atom_id in atom_ids):
-            return _reject_atom_batch(batch, batch_number, f"模型第 {group_index} 组重复覆盖 atom ID")
-        positions = [atom_positions[atom_id] for atom_id in atom_ids]
-        if positions != list(range(positions[0], positions[0] + len(positions))):
-            return _reject_atom_batch(batch, batch_number, f"模型第 {group_index} 组的 atom ID 必须连续")
-        seen.update(atom_ids)
-        flattened.extend(atom_ids)
-        accepted_groups.append({"atom_ids": list[JsonValue](atom_ids)})
-    if flattened != expected_atom_ids:
-        return _reject_atom_batch(batch, batch_number, "模型遗漏、重排或跳过了部分 atom ID")
-    return {"groups": accepted_groups}, frozenset(), (), "atoms"
-
-
-def _reject_atom_batch(
-    batch: Sequence[dict[str, JsonValue]],
-    batch_number: int,
-    reason: str,
-) -> tuple[JsonDict, frozenset[str], tuple[str, ...], str]:
-    skipped = tuple(str(cue["id"]) for cue in batch)
-    details = tuple(
-        _format_skip_detail(cue, batch_number=batch_number, group_index=None, reason=reason)
-        for cue in batch
-    )
-    return {"groups": []}, frozenset(skipped), details, "atoms"
+    return {"groups": accepted_groups, "annotations": annotations}, skipped_ids, (*details, *note_warnings)
 
 
 def _apply_llm_groups_with_warnings(
@@ -2032,11 +1916,6 @@ def _validated_items(segment: JsonDict) -> list[JsonDict] | None:
         previous_end = item_end
     return items
 
-def _has_complete_items(project: JsonDict) -> bool:
-    segments = _segments(project)
-    return bool(segments) and all(_validated_items(segment) is not None for segment in segments)
-
-
 def _combine_llm_responses(responses: Sequence[Mapping[str, JsonValue]]) -> JsonDict:
     groups: list[JsonValue] = []
     for response in responses:
@@ -2052,20 +1931,9 @@ def _protocol_prompt(
     custom_prompt: str,
     *,
     strict_translation: bool = False,
-    item_aware_resegment: bool = False,
 ) -> str:
     task = f"\n任务：{operation_prompt}" if operation_prompt else ""
     custom = f"\n用户附加要求：{custom_prompt}" if custom_prompt else ""
-    if item_aware_resegment:
-        return (
-            "你处理的是带字词时间码的字幕。输入按顺序包含 cue ID、文字和 items；每个 item 都有不透明 atom ID 与文字。"
-            "本次只允许重新组织字幕边界，不得改写、增删或重排任何文字。"
-            "不要猜测、输出或修改时间。只返回严格有效的 JSON 对象，不要 Markdown 代码块、注释、解释或额外文字。"
-            "返回格式：{\"groups\":[{\"atom_ids\":[\"c0001a0001\",\"c0001a0002\"]}]}。"
-            "atom_ids 必须按输入顺序完整覆盖，每个 atom ID 恰好出现一次；每组必须是连续的 atom ID。"
-            "不得返回 source_ids、添加未知 atom ID、遗漏 atom ID 或返回空组。"
-            f"{task}{custom}"
-        )
     if strict_translation:
         return (
             "你处理的是字幕，不是普通文章。输入只有按顺序排列的不透明 cue ID 与文字。"
@@ -2089,23 +1957,11 @@ def _protocol_prompt(
     )
 
 
-def _llm_cues(project: JsonDict, *, include_items: bool = False) -> list[dict[str, JsonValue]]:
-    cues: list[dict[str, JsonValue]] = []
-    for index, segment in enumerate(_segments(project), 1):
-        cue: dict[str, JsonValue] = {"id": f"c{index:04d}", "text": str(segment["text"])}
-        if include_items:
-            items = _validated_items(segment)
-            if items is None:
-                raise ValueError(f"c{index:04d} 缺少可用于重新断句的有效字词时间码")
-            cue["items"] = [
-                {
-                    "id": f"c{index:04d}a{item_index:04d}",
-                    "text": str(item["text"]),
-                }
-                for item_index, item in enumerate(items, 1)
-            ]
-        cues.append(cue)
-    return cues
+def _llm_cues(project: JsonDict) -> list[dict[str, JsonValue]]:
+    return [
+        {"id": f"c{index:04d}", "text": str(segment["text"])}
+        for index, segment in enumerate(_segments(project), 1)
+    ]
 
 
 def _load_input(project_path: Path | None, srt_path: Path | None) -> tuple[JsonDict, Path | None, Path | None]:

@@ -126,6 +126,59 @@ class BoundaryEditsTests(unittest.TestCase):
             [i for s in segments for i in s["items"]],
         )
 
+    def test_ranges_preserve_forbidden_gaps_and_retries_use_original_positions(self):
+        parts = list("あ" * 18) + ["60", "fps"] + list("い" * 25)
+        segment = timed("".join(parts), parts)
+        calls = []
+
+        def complete(prompt, blocks):
+            calls.append((prompt, blocks[0]))
+            # A range in the reply and a cut inside 60fps are both invalid.
+            return reply({"cuts": ([[1, 18]], [19], [18])[len(calls) - 1]})
+
+        art, project = self.process([segment], complete, boundary_ranges=True, limit_mode="unlimited")
+        self.assertEqual((art.stats["requests"], art.stats["fallbackBatches"]), (3, 0))
+        self.assertEqual(calls[0][1]["allowed"], [[1, 18], [20, 44]])
+        self.assertIn("[a,b]", calls[0][0])
+        for prompt, block in calls[1:]:
+            self.assertNotIn("[a,b]", prompt)
+            self.assertEqual(block["allowed"], [n for n in range(1, 45) if n != 19])
+            self.assertEqual(block["marked"], calls[0][1]["marked"])
+        self.assertEqual([s["text"] for s in main_segments(project)], ["あ" * 18, "60fps" + "い" * 25])
+        self.assertEqual([i for s in main_segments(project) for i in s["items"]], segment["items"])
+
+    def test_ranges_are_opt_in_and_never_expand_short_or_sparse_requests(self):
+        from maw.postprocess_boundary_edits import _allowed_ranges, _wire_request
+
+        self.assertEqual(_allowed_ranges([]), [])
+        self.assertEqual(_allowed_ranges([1, 2, 5, 9, 10]), [[1, 2], [5, 5], [9, 10]])
+        for positions in ([], [1, 2, 3], list(range(1, 150, 2))):
+            blocks = [{"allowed": positions}]
+            self.assertEqual(_wire_request("prompt", blocks, ranges=True), ("prompt", blocks))
+        blocks = [{"allowed": list(range(1, 120)), "cuts": [8, 90], "text": "[30]"}]
+        self.assertEqual(_wire_request("prompt", blocks, ranges=False), ("prompt", blocks))
+        _, encoded = _wire_request("prompt", blocks, ranges=True)
+        self.assertEqual(encoded, [{"allowed": [[1, 119]], "cuts": [8, 90], "text": "[30]"}])
+        self.assertEqual(blocks[0]["allowed"], list(range(1, 120)))
+
+    def test_prefetched_ranges_retry_with_full_list_and_stop_compressing(self):
+        calls = []
+        segments = [timed(char * 48, [char] * 48, i * 12000) for i, char in enumerate("甲乙丙丁")]
+
+        def complete(prompt, blocks):
+            block, = blocks
+            key = block["text"][0]
+            calls.append((key, block["allowed"]))
+            if key == "丙" and "[a,b]" in prompt:
+                return reply({"cuts": [48]})
+            return reply({"cuts": []})
+
+        art, project = self.process(segments, complete, packed=True, boundary_ranges=True, limit_mode="unlimited")
+        self.assertEqual((art.stats["requests"], art.stats["fallbackBatches"]), (5, 0))
+        self.assertEqual([s["text"] for s in main_segments(project)], [s["text"] for s in segments])
+        self.assertCountEqual(calls[:3], [(key, [[1, 47]]) for key in "甲乙丙"])
+        self.assertEqual(calls[3:], [(key, list(range(1, 48))) for key in "丙丁"])
+
     def test_strict_edits_and_complete_wrappers(self):
         block = {"cuts": [2], "units": [1, 2, 3, 4]}
         self.assertEqual(resolve_edits(block, {"cuts": []}), [4])
@@ -407,6 +460,42 @@ class BoundaryEditsTests(unittest.TestCase):
                 self.assertEqual((marker["start"], marker["end"]), (0, broken["end"]))
                 self.assertEqual(marker["review"]["status"], "pending")
 
+    def test_oversized_japanese_joins_do_not_restore_broken_words_or_leave_new_word_fragments(self):
+        # Merging past the limit can undo a local repair or split the next word.
+        for lines, edits in [
+            (["新しいデザ", "インを発表します"], []),
+            (["今日は港を歩きます", "次は駅に向かいます", "公園で誕生しました"], [22]),
+            (["リンゴなどの果物"], [3]),
+        ]:
+            with self.subTest(lines=lines):
+                sources = []
+                for line in lines:
+                    sources.append(timed(line, list(line), sources[-1]["end"] if sources else 0))
+                opts = dict(limit_mode="custom", max_chars=10, metadata={"language": "ja", "language_source": "hint"})
+                _, local = self.process(sources, lambda *_: reply(KEEP), **opts)
+                _, actual = self.process(sources, lambda *_: reply({"cuts": edits}), **opts)
+                self.assertEqual(main_segments(actual), main_segments(local))
+                for s in main_segments(actual):
+                    self.assertFalse(s["text"].endswith(("デザ", "誕", "リンゴ")))
+
+    def test_oversized_join_preserves_correct_shifted_cuts_before_it(self):
+        sources = []
+        for line in ("東京へ行きます次は", "大阪へ行きますその後", "名古屋へ行きます", "京都へ行きます"):
+            sources.append(timed(line, list(line), sources[-1]["end"] if sources else 0))
+        _, project = self.process(
+            sources, lambda *_: reply({"cuts": [7, 16]}), limit_mode="custom", max_chars=10,
+            metadata={"language": "ja", "language_source": "hint"},
+        )
+        self.assertEqual([s["text"] for s in main_segments(project)[:2]], ["東京へ行きます", "次は大阪へ行きます"])
+
+        lines = ["東京へ行ったその後", "大阪でご飯を食べた"]
+        _, project = self.process(
+            [timed(lines[0], list(lines[0])), timed(lines[1], list(lines[1]), 1800)],
+            lambda *_: reply({"cuts": [6]}), limit_mode="custom", max_chars=10,
+            metadata={"language": "ja", "language_source": "hint"},
+        )
+        self.assertEqual(main_segments(project)[0]["text"], "東京へ行った")
+
     def test_oversized_merge_of_readable_cues_falls_back_without_retiming(self):
         segments = [timed(line.replace("|", ""), line.split("|"), i * 1300)
                     for i, line in enumerate(JAPANESE_PASSAGES[0])]
@@ -536,7 +625,7 @@ class BoundaryEditsTests(unittest.TestCase):
 
         future = Future()
         future.set_exception(PostprocessCancelled("cancelled"))
-        transport = SimpleNamespace(pending={1: SPLIT}, ahead=(2, [{}], future))
+        transport = SimpleNamespace(pending={1: SPLIT}, ahead=(2, ("prompt", [{}]), future))
         cp = BoundaryCheckpoint((), "", [], [], [])
         units = source_units(self.blocks(1)[0], 0)
         batches = [[{"id": "c0001", "items": [{"text": u.text} for u in units]}]]
@@ -667,8 +756,8 @@ class BoundaryEditsTests(unittest.TestCase):
             {"id": "c0001", "source_ids": ["c0002"], "text": "Station"},
             {"id": "c0002", "source_ids": ["c0002"], "text": "Exit"},
         ]}
-        clean, skipped, _, _ = _sanitize_llm_response(
-            response, batch, batch_number=1, strict_translation=True, item_aware_resegment=False,
+        clean, skipped, _ = _sanitize_llm_response(
+            response, batch, batch_number=1, strict_translation=True,
         )
         self.assertEqual(skipped, {"c0001"})
         self.assertEqual(len(clean["groups"]), 1)
@@ -714,9 +803,10 @@ class BoundaryEditsTests(unittest.TestCase):
         segments = [timed("".join(words), words, i * 900) for i in range(24)]
 
         def incomplete(_, blocks):
+            self.assertTrue(all(b["allowed"] == list(range(1, 24)) for b in blocks))
             return reply({str(b["block"]): KEEP for b in blocks if b["block"] != 1})
 
-        art, _ = self.process(segments, incomplete, packed=True)
+        art, _ = self.process(segments, incomplete, packed=True, boundary_ranges=True)
         self.assertEqual(art.stats["fallbackBatches"], 1)
         art, _ = self.process(segments, lambda *_: reply(KEEP))
         self.assertEqual((art.stats["restoredBatches"], art.stats["requests"]), (3, 1))

@@ -1263,6 +1263,7 @@ def _run_step(
         boundary_profile=(settings.provider_id, settings.model, settings.base_url, settings.reasoning_mode)
         if step_id == "resegment" else (),
         pack_boundaries=step_id == "resegment",
+        boundary_ranges=step_id == "resegment",
         generate_comparison=bool(step.get("generateComparison")),
     )
     if step_id == "resegment":

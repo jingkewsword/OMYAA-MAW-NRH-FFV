@@ -455,7 +455,7 @@ def boundary_penalty(left: str, right: str, language: str = "") -> int:
         # Short section labels still depend on their following action.
         return 40 if language == "zh" and re.fullmatch(r"第[一二三四五六七八九十]+[，,:：]?", left) else 0
     if language == "ja":
-        if re.match(r"(?:ました|ません|ます|です|でした|ている|ていた|ので|からです)", right):
+        if re.match(r"(?:ました|ません|ます|です|でした|ている|ていた|ので|からです|などの)", right):
             return 40
         if right[0] in "ぁぃぅぇぉっゃゅょァィゥェォッャュョー" or re.fullmatch(r"(?:した|された|った|ていた)[。！？]?", right):
             return 40
@@ -497,6 +497,10 @@ def _batch_language(language: str, units: Sequence[Unit]) -> str:
     return ""
 
 
+def _inside_japanese_run(left: str, right: str) -> bool:
+    return bool(re.fullmatch(r"[一-鿿]{2}|[ァ-ヺー]{2}", left[-1:] + right[:1]))
+
+
 def _japanese_cut_cost(left: str, right: str) -> int:
     """Soft preferences for forced local splits, including character timings."""
     left, right = left.rstrip(), right.lstrip()
@@ -527,7 +531,7 @@ def _japanese_cut_cost(left: str, right: str) -> int:
             return 4
         if left[-1] == "の":
             return 20
-        if re.match(r"[一-鿿]{2}|[ァ-ヺー]{2}", left[-1] + right[0]):
+        if _inside_japanese_run(left, right):
             return 16
     if re.match(r"[ぁ-ゖ]", right):
         return 10
@@ -706,6 +710,42 @@ def _protected_parts(
     return result
 
 
+def _restore_oversized_joins(groups: list[list[Unit]], maximum: int, measure: str) -> list[list[Unit]]:
+    """Recover usable source breaks before repairing Japanese word boundaries."""
+    oversized = [
+        g[0].source != g[-1].source and _length(_group_text(g), measure) > maximum
+        for g in groups
+    ]
+    if not any(oversized):
+        return groups
+    result = []
+    start = 0
+    for i, group in enumerate(groups):
+        if i + 1 < len(groups) and (oversized[i] or oversized[i + 1]):
+            left, right = group[-1], groups[i + 1][0]
+            # Extend only across a suspect edge of the oversized join.
+            # An unrelated shifted cut may already be correct.
+            if (
+                left.source == right.source and not _has_break_hint(left, right)
+                and _inside_japanese_run(left.text, right.text)
+            ):
+                continue
+        span = groups[start:i + 1]
+        start = i + 1
+        if oversized[i] or len(span) > 1:
+            # A shifted cut can leave just part of a word in the oversized
+            # group. Restoring only that group would keep the broken edge.
+            units = (unit for g in span for unit in g)
+            source = [list(part) for _, part in groupby(units, key=lambda u: u.source)]
+            if all(
+                min(5, maximum) <= _length(_group_text(g), measure) <= maximum
+                and g[0].start < g[-1].end for g in source
+            ):
+                span = source
+        result.extend(span)
+    return result
+
+
 def _final_groups(groups, maximum, measure, language, inherited, retain_pauses, reviews=None):
     """Apply the same safeguards to model decisions and the local comparison."""
     if not maximum:
@@ -713,6 +753,8 @@ def _final_groups(groups, maximum, measure, language, inherited, retain_pauses, 
         groups = [part for g in groups for part in _protected_parts(g, 0, measure, language, inherited)]
     if retain_pauses:
         groups = _retain_pauses(groups)
+    if maximum and language == "ja" and measure != "words":
+        groups = _restore_oversized_joins(groups, maximum, measure)
     result = []
     for group in refine_groups(groups, maximum, language, measure, repair_limit=inherited):
         parts = _protected_parts(group, maximum, measure, language, inherited)
@@ -836,7 +878,7 @@ def run_resegment(
     trace = ResegmentTrace(request.project_path or request.srt_path, request.output_directory)
     try:
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="maw-boundary") as pool:
-            transport = BoundaryRequests(complete, request.pack_boundaries, pool)
+            transport = BoundaryRequests(complete, request.pack_boundaries, pool, ranges=request.boundary_ranges)
             artifact = _run_resegment(request, transport=transport, on_status=on_status,
                                       is_cancelled=is_cancelled, begin_commit=begin_commit, trace=trace)
     except Exception as error:
@@ -923,7 +965,7 @@ def _save_pending(transport, batches, by_source, checkpoint):
         save(number, edit)
     transport.pending.clear()
     if transport.ahead:
-        first, blocks, future = transport.ahead
+        first, (_, blocks), future = transport.ahead
         transport.ahead = None
         if not future.cancel():
             try:
