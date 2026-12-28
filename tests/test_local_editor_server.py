@@ -2515,12 +2515,17 @@ class LocalEditorServerTests(CompactContainerAssertions, unittest.TestCase):
         with server_editor.EditorServer(("127.0.0.1", 0), project) as server, \
                 mock.patch.object(server_editor, "project_mp3_m4a") as convert:
             browser = {"media": str(self.media), "segments": [{"start": 0, "end": 500, "text": "other"}]}
-            before = json.dumps(browser)
-            with mock.patch.object(server_editor, "import_project", wraps=server_editor.import_project) as load:
-                with self.assertRaisesRegex(server_editor.AttachProjectError, "内容不一致"):
-                    server.attach_project(self.project_path.name, browser)
-                self.assertIs(load.call_args.args[0], browser)
-            self.assertEqual(json.dumps(browser), before)
+            binding = server.project_binding_payload()
+            for overlap in (False, True):
+                if overlap:
+                    browser["segments"].append({"start": 499, "end": 900, "text": "next"})
+                before = json.dumps(browser)
+                with mock.patch.object(server_editor, "import_project", wraps=server_editor.import_project) as load:
+                    with self.assertRaisesRegex(server_editor.AttachProjectError, "内容不一致"):
+                        server.attach_project(self.project_path.name, browser)
+                    self.assertIs(load.call_args.args[0], browser)
+                self.assertEqual(json.dumps(browser), before)
+                self.assertEqual(server.project_binding_payload(), binding)
             for metadata in ({"source_fingerprint": source_fingerprint(self.other_media)}, {"selected_audio_track": 1}):
                 with self.assertRaisesRegex(server_editor.AttachProjectError, "原片或处理音轨不同"):
                     server.attach_project(self.project_path.name, {
