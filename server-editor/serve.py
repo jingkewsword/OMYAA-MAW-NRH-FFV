@@ -1566,6 +1566,10 @@ def load_project(
     data = imported.validation.project
     source_schema = raw_data.get("schema", "moy.asr.project.v1")
     requires_identity_upgrade = not isinstance(raw_data.get("speakers"), list)
+    source_metadata = raw_data.get("media_metadata")
+    import_changes = imported.changes
+    # Keep the migration report, not both full trees through media probing and revalidation.
+    del raw_data, imported
     if attach_expected is not None and not _attach_segments_match(data, attach_expected):
         raise AttachProjectError("媒体同目录的同名工程与打开的副本内容不一致，未接管")
     payload_audio_track = audio_track_from_payloads(
@@ -1609,7 +1613,7 @@ def load_project(
             reapeaks_path=None,
             audio_track=audio_track,
             default_audio_track=default_audio_track,
-            import_changes=imported.changes,
+            import_changes=import_changes,
             source_schema=source_schema,
             requires_identity_upgrade=requires_identity_upgrade,
         )
@@ -1782,7 +1786,7 @@ def load_project(
             reference = rebase_project_media({}, json_path, media_path=resolution.resolved_path)["media"]
             stamp, identity = selected_proof
             if (reference == media_value and not evidence
-                    and not (raw_data.get("media_metadata") or {}).get("source_confirmation_required")):
+                    and not (source_metadata or {}).get("source_confirmation_required")):
                 reference = None
         if reference is not None:
             if not identity:
@@ -1799,7 +1803,7 @@ def load_project(
         reapeaks_path=reapeaks_base,
         audio_track=audio_track,
         default_audio_track=default_audio_track,
-        import_changes=imported.changes,
+        import_changes=import_changes,
         source_schema=source_schema,
         requires_identity_upgrade=requires_identity_upgrade,
         mp3_conversion=mp3_conversion,
@@ -1895,7 +1899,8 @@ def build_server_page(
     gap_audio_track = selected_audio_track_from_metadata(project.data.get("media_metadata"))
     if gap_audio_track is None:
         gap_audio_track = default_audio_track_from_metadata(project.data.get("media_metadata"))
-    page_data = copy.deepcopy(project.data)
+    # Published tracks are read-only here. Only the page and workspace keys change.
+    page_data = dict(project.data)
     page_data.pop("media_time_reference", None)
     if defer_reapeaks:
         page_data.pop("spectral", None)
@@ -1907,15 +1912,15 @@ def build_server_page(
         )
         if media_time_reference is not None:
             page_data["media_time_reference"] = media_time_reference
-    if isinstance(page_data.get("workspace"), dict):
-        page_data["workspace"].pop("navigation", None)
     project_workspace = page_data.get("workspace")
     project_selected_workspace = project_workspace.get("selectedPreset") if isinstance(project_workspace, dict) else None
     active_workspace = settings.saved_workspaces.get(settings.active_workspace_name)
     if active_workspace is not None and not project_selected_workspace:
-        page_data["workspace"] = copy.deepcopy(active_workspace)
+        page_data["workspace"] = {**active_workspace, "selectedPreset": f"saved:{settings.active_workspace_name}"}
+    elif isinstance(project_workspace, dict):
+        page_data["workspace"] = dict(project_workspace)
+    if isinstance(page_data.get("workspace"), dict):
         page_data["workspace"].pop("navigation", None)
-        page_data["workspace"]["selectedPreset"] = f"saved:{settings.active_workspace_name}"
     page = edit.render_editor_page(
         title=title,
         media_html=media_html,
@@ -2040,25 +2045,29 @@ def _attach_segments_match(server_project: dict, browser_project: dict) -> bool:
     if any(server_project.get(field) != browser_project.get(field)
            for field in ("speakers", "annotation_mode", "palette_size", "speaker_shortcuts")):
         return False
-    server_segments = copy.deepcopy(get_main_track(server_project)["segments"])
-    browser_segments = copy.deepcopy(get_main_track(browser_project)["segments"])
-    if not isinstance(server_segments, list) or not isinstance(browser_segments, list):
-        return server_segments == browser_segments
-
+    server_segments = get_main_track(server_project)["segments"]
+    browser_segments = get_main_track(browser_project)["segments"]
     timebase = browser_project.get("timebase")
     frame_mode = isinstance(timebase, dict) and timebase.get("unit") == "frames"
-    if not frame_mode:
-        for segments in (server_segments, browser_segments):
-            for segment in segments:
-                if not isinstance(segment, dict):
-                    continue
-                segment.pop("start_frame", None)
-                segment.pop("end_frame", None)
-                for item in segment.get("items") or []:
-                    if isinstance(item, dict):
-                        item.pop("start_frame", None)
-                        item.pop("end_frame", None)
-    return server_segments == browser_segments
+    if frame_mode or not isinstance(server_segments, list) or not isinstance(browser_segments, list):
+        return server_segments == browser_segments
+    if len(server_segments) != len(browser_segments):
+        return False
+
+    def without_frames(value):
+        if not isinstance(value, dict):
+            return value
+        return {key: item for key, item in value.items() if key not in ("start_frame", "end_frame")}
+
+    def cue_content(segment):
+        cue = without_frames(segment)
+        if isinstance(cue, dict) and isinstance(cue.get("items"), list):
+            cue["items"] = [without_frames(item) for item in cue["items"]]
+        return cue
+
+    # Compare one pair at a time. Equal cues need no projection or copying.
+    return all(left == right or cue_content(left) == cue_content(right)
+               for left, right in zip(server_segments, browser_segments, strict=True))
 
 
 if TYPE_CHECKING:
@@ -2764,9 +2773,9 @@ class EditorServer(LocalHTTPServer):
             raise AttachProjectError("媒体同目录下没有同名工程文件，无法绑定保存")
 
         # 防止同目录同名旧文件掉包：段落内容与浏览器打开的副本一致才接管。
-        browser_data = copy.deepcopy(browser_project)
         try:
-            normalized_browser = import_project(browser_data)
+            # The import boundary validates and repairs on a detached copy.
+            normalized_browser = import_project(browser_project)
         except ProjectValidationFailed as error:
             raise AttachProjectError(f"打开的工程内容无效：{error}") from error
         project = load_project(
