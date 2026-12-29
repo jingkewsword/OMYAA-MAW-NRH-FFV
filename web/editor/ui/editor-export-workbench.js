@@ -21,6 +21,9 @@ const WORDS = {
   fpsConfirm: ['原片是固定帧率，已核对目标时间线的帧率', 'My source is constant-frame-rate and I checked the destination frame rate'],
   secondary: ['另存一份当前副轨字幕', 'Export the active secondary track separately'],
   prepare: ['预检', 'Preflight'], preparing: ['正在生成本次输出计划…', 'Preparing this export…'],
+  checkingSource: ['正在检查原片信息…', 'Checking source media…'],
+  checkingFonts: ['正在检查字体与字形覆盖…', 'Checking fonts and glyph coverage…'],
+  preparingEncoding: ['正在准备编码计划…', 'Preparing the encoding plan…'],
   expert: ['专家格式…', 'Expert formats…'], close: ['关闭', 'Close'],
   files: ['输出文件', 'Output files'], save: ['保存…', 'Save…'], saved: ['已保存', 'Saved'],
   dispatched: ['已发起下载', 'Download started'], failed: ['保存失败', 'Could not save'],
@@ -296,7 +299,10 @@ export function initExportWorkbench() {
       try {
         const prepared = await prepareEditorExportPlan({ intent: intent(), mode: timeline.value,
           fps: fps.value, confirmFps: confirmFps.input.checked,
-          includeSecondary: !secondary.label.hidden && secondary.input.checked });
+          includeSecondary: !secondary.label.hidden && secondary.input.checked,
+          onStage: stage => {
+            if (ticket === serial && dialog.open) setStatus(t(stage));
+          } });
         if (ticket !== serial || !dialog.open) return;
         showPlan(prepared);
       } catch (error) {

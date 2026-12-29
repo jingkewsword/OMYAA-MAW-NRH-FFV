@@ -412,3 +412,101 @@ for (const [variant, expected] of [
     } finally { await server?.stop(); cleanupTempDir(root); }
   });
 }
+
+test('preflight reports only active stages and ignores superseded work', async ({ page }) => {
+  const root = makeTempDir('workbench-stages');
+  let server;
+  try {
+    const { path, media } = makeTestSource(root, '25');
+    server = await startServer(path, media, await findFreePort());
+    let dialog = await workspace(page, server);
+    await page.evaluate(() => {
+      window.stageCalls = [];
+      const enter = async stage => {
+        window.stageCalls.push([stage, document.querySelector('#export-workbench [role=status]')?.textContent]);
+        if (window.holdStage === stage) {
+          window.holdStage = null;
+          await new Promise(resolve => { window.releaseStage = resolve; });
+        }
+      };
+      const host = MaweHost;
+      MaweHost = { ...host, server: { ...host.server, async fetch(...args) {
+        if (args[0] === '/api/exports/workbench-source') await enter('source');
+        return host.server.fetch(...args);
+      } } };
+      const fonts = MaweAssFontAliases;
+      MaweAssFontAliases = { ...fonts, async ensureCoverage() {
+        await enter('fonts');
+        return fonts.ensureCoverage();
+      } };
+      const burn = MaweBurnVideoExport;
+      MaweBurnVideoExport = { ...burn, async prepareWorkbenchRequest(...args) {
+        await enter('encoding');
+        const result = await burn.prepareWorkbenchRequest(...args);
+        window.encodingCompleted = true;
+        return result;
+      } };
+    });
+    const source = ['source', '正在检查原片信息…'];
+    const fonts = ['fonts', '正在检查字体与字形覆盖…'];
+    const encoding = ['encoding', '正在准备编码计划…'];
+    for (const [intent, html, expected] of [
+      ['resolve', false, [source]], ['subtitles', false, []], ['styled', false, [fonts]],
+      ['video', false, [source, fonts, encoding]], ['video', true, [source, encoding]],
+    ]) {
+      await page.evaluate(html => {
+        window.stageCalls = [];
+        MaweSettings.EDITOR_SETTINGS.assMode = true;
+        (MaweBoot.DATA.preview ||= {}).html_style = { enabled: html };
+      }, html);
+      await dialog.locator('input[value=' + intent + ']').check();
+      if (intent === 'resolve') await dialog.locator('input[name=fpsConfirm]').check();
+      await dialog.getByRole('button', { name: '预检', exact: true }).click();
+      await expect(dialog.locator('.export-workbench-result')).toBeVisible();
+      expect(await page.evaluate(() => window.stageCalls)).toEqual(expected);
+    }
+
+    // A changed selection can start another preflight while the old source check waits.
+    await page.evaluate(() => {
+      MaweBoot.DATA.preview.html_style.enabled = false;
+      window.holdStage = 'source';
+      window.encodingCompleted = false;
+    });
+    await dialog.locator('input[value=video]').check();
+    await dialog.getByRole('button', { name: '预检', exact: true }).click();
+    await page.waitForFunction(() => window.holdStage === null);
+    await page.evaluate(() => { window.releaseSource = window.releaseStage; window.holdStage = 'fonts'; });
+    await dialog.locator('input[value=styled]').check();
+    const preflight = dialog.getByRole('button', { name: '预检', exact: true });
+    await preflight.click();
+    await page.waitForFunction(() => window.holdStage === null);
+    await page.evaluate(() => window.releaseSource());
+    await page.waitForFunction(() => window.encodingCompleted);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await expect(dialog.getByRole('status')).toHaveText(fonts[1]);
+    await expect(preflight).toBeDisabled();
+    await expect(dialog.locator('.export-workbench-result')).toBeHidden();
+    await page.evaluate(() => window.releaseStage());
+    await expect(dialog.locator('[data-output=styled]')).toBeVisible();
+    await expect(preflight).toBeEnabled();
+
+    // Closing the dialog also isolates the next dialog from the old completion.
+    await page.evaluate(() => { window.holdStage = 'source'; window.encodingCompleted = false; });
+    await dialog.locator('input[value=video]').check();
+    await preflight.click();
+    await page.waitForFunction(() => window.holdStage === null);
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await page.locator('#export-workbench-btn').click();
+    dialog = page.locator('#export-workbench');
+    await dialog.locator('input[value=subtitles]').check();
+    await dialog.getByRole('button', { name: '预检', exact: true }).click();
+    await expect(dialog.locator('[data-output=main]')).toBeVisible();
+    const status = await dialog.getByRole('status').textContent();
+    await page.evaluate(() => window.releaseStage());
+    await page.waitForFunction(() => window.encodingCompleted);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await expect(dialog.getByRole('status')).toHaveText(status);
+    await expect(dialog.locator('[data-output=main]')).toBeVisible();
+    await expect(dialog.locator('[data-output=video]')).toHaveCount(0);
+  } finally { await server?.stop(); cleanupTempDir(root); }
+});
