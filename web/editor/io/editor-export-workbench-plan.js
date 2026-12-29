@@ -155,6 +155,7 @@ export async function prepareEditorExportPlan(options) {
   const videoIntent = intent === 'resolve' || intent === 'video';
   const path = videoIntent ? sourcePath() : null;
   if (videoIntent && (!path || !MaweBoot.SERVER_CONFIG?.canBurnVideoExport)) throw new Error('no-bound-video');
+  if (videoIntent) options.onStage?.('checkingSource');
   const source = videoIntent ? await readBoundWorkbenchSource() : null;
   if (!sameWorkbenchBinding(stamp, buildStamp()) || MaweState.projectLoadPending) throw new Error('project-changed');
   if (videoIntent && (!source?.revision || !source.durationMs)) throw new Error('no-media-duration');
@@ -170,6 +171,7 @@ export async function prepareEditorExportPlan(options) {
   }
 
   if (useAss) {
+    options.onStage?.('checkingFonts');
     await MaweAssFontAliases.ensureCoverage();
     await MaweAssFontAliases.whenReady();
     if (!sameWorkbenchBinding(stamp, buildStamp()) || MaweState.projectLoadPending) throw new Error('project-changed');
@@ -252,6 +254,7 @@ export async function prepareEditorExportPlan(options) {
     if (!outputs.length) throw new Error('no-subtitles');
     notes.push('ass-renderer');
   } else {
+    options.onStage?.('preparingEncoding');
     const burn = await MaweBurnVideoExport.prepareWorkbenchRequest({ gapRemoved: gap,
       intervals, observeAss: onAssPlan => {
         const result = assPreflight(onAssPlan);
