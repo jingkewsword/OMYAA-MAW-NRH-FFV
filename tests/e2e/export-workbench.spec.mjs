@@ -420,11 +420,21 @@ test('preflight reports only active stages and ignores superseded work', async (
     const { path, media } = makeTestSource(root, '25');
     server = await startServer(path, media, await findFreePort());
     let dialog = await workspace(page, server);
-    await page.evaluate(() => {
+    const source = '正在检查原片信息…';
+    const fonts = '正在检查字体与字形覆盖…';
+    const encoding = '正在准备编码计划…';
+    await page.evaluate(stageTexts => {
       window.stageCalls = [];
+      const status = document.querySelector('#export-workbench [role=status]');
+      new MutationObserver(records => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (Object.values(stageTexts).includes(node.textContent)) window.stageCalls.push(node.textContent);
+          }
+        }
+      }).observe(status, { childList: true });
       const enter = async stage => {
-        window.stageCalls.push([stage, document.querySelector('#export-workbench [role=status]')?.textContent]);
-        if (window.holdStage === stage) {
+        if (window.holdStage === stage && document.querySelector('#export-workbench [role=status]')?.textContent === stageTexts[stage]) {
           window.holdStage = null;
           await new Promise(resolve => { window.releaseStage = resolve; });
         }
@@ -446,10 +456,7 @@ test('preflight reports only active stages and ignores superseded work', async (
         window.encodingCompleted = true;
         return result;
       } };
-    });
-    const source = ['source', '正在检查原片信息…'];
-    const fonts = ['fonts', '正在检查字体与字形覆盖…'];
-    const encoding = ['encoding', '正在准备编码计划…'];
+    }, { source, fonts, encoding });
     for (const [intent, html, expected] of [
       ['resolve', false, [source]], ['subtitles', false, []], ['styled', false, [fonts]],
       ['video', false, [source, fonts, encoding]], ['video', true, [source, encoding]],
@@ -483,7 +490,7 @@ test('preflight reports only active stages and ignores superseded work', async (
     await page.evaluate(() => window.releaseSource());
     await page.waitForFunction(() => window.encodingCompleted);
     await page.evaluate(() => new Promise(requestAnimationFrame));
-    await expect(dialog.getByRole('status')).toHaveText(fonts[1]);
+    await expect(dialog.getByRole('status')).toHaveText(fonts);
     await expect(preflight).toBeDisabled();
     await expect(dialog.locator('.export-workbench-result')).toBeHidden();
     await page.evaluate(() => window.releaseStage());
@@ -491,7 +498,7 @@ test('preflight reports only active stages and ignores superseded work', async (
     await expect(preflight).toBeEnabled();
 
     // Closing the dialog also isolates the next dialog from the old completion.
-    await page.evaluate(() => { window.holdStage = 'source'; window.encodingCompleted = false; });
+    await page.evaluate(() => { window.holdStage = 'encoding'; window.encodingCompleted = false; });
     await dialog.locator('input[value=video]').check();
     await preflight.click();
     await page.waitForFunction(() => window.holdStage === null);
