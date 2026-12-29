@@ -508,11 +508,14 @@ test('preflight reports only active stages and ignores superseded work', async (
     await dialog.locator('input[value=subtitles]').check();
     await dialog.getByRole('button', { name: '预检', exact: true }).click();
     await expect(dialog.locator('[data-output=main]')).toBeVisible();
-    const status = await dialog.getByRole('status').textContent();
+    const status = dialog.locator('.export-workbench-status');
+    await expect(status).toHaveText('');
     await page.evaluate(() => window.releaseStage());
     await page.waitForFunction(() => window.encodingCompleted);
     await page.evaluate(() => new Promise(requestAnimationFrame));
-    await expect(dialog.getByRole('status')).toHaveText(status);
+    await expect(status).toHaveText('');
+    await expect(status).toBeHidden();
+    await expect(preflight).toBeEnabled();
     await expect(dialog.locator('[data-output=main]')).toBeVisible();
     await expect(dialog.locator('[data-output=video]')).toHaveCount(0);
   } finally { await server?.stop(); cleanupTempDir(root); }
